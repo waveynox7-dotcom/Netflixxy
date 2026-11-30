@@ -748,6 +748,11 @@ app.whenReady().then(() => {
 
   // Configure autoUpdater
   try {
+    autoUpdater.setFeedURL({
+      provider: 'github',
+      owner: 'waveynox7-dotcom',
+      repo: 'NetFlixxy'
+    });
     autoUpdater.autoDownload = true;
     autoUpdater.autoInstallOnAppQuit = true;
 
