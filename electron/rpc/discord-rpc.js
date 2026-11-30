@@ -2,7 +2,7 @@ import net from 'net';
 import crypto from 'crypto';
 
 const DEFAULT_CLIENT_ID = '868487355114323968'; // Netflix application ID on Discord
-const APP_ICON_URL = 'https://raw.githubusercontent.com/not-amey/NetFlixxy/main/assets/icon.png';
+const APP_ICON_URL = 'https://raw.githubusercontent.com/waveynox7-dotcom/NetFlixxy/main/assets/icon.png';
 
 class DiscordRPC {
   constructor() {
