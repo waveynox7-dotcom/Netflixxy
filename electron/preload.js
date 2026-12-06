@@ -36,8 +36,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     } catch {}
   },
   getThumbUrl: (filePath) => `http://127.0.0.1:39281/thumb?file=${encodeURIComponent(filePath)}`,
-  getSubUrl: (filePath, stream = null) =>
-    `http://127.0.0.1:39281/sub?file=${encodeURIComponent(filePath)}${stream !== null && stream !== undefined ? `&stream=${stream}` : ''}`,
+  getSubUrl: (filePath, stream = null, videoPath = null) =>
+    `http://127.0.0.1:39281/sub?file=${encodeURIComponent(filePath)}${stream !== null && stream !== undefined ? `&stream=${stream}` : ''}${videoPath ? `&video=${encodeURIComponent(videoPath)}` : ''}`,
+  openSubtitleFile: () => ipcRenderer.invoke('dialog:openSubtitleFile'),
+  getSubtitlePref: (mediaKey) => ipcRenderer.invoke('subtitles:getPref', mediaKey),
+  saveSubtitlePref: (mediaKey, pref) => ipcRenderer.invoke('subtitles:savePref', mediaKey, pref),
+  getCustomSubtitles: (filePath) => ipcRenderer.invoke('subtitles:getCustomFiles', filePath),
+  saveCustomSubtitles: (filePath, paths) => ipcRenderer.invoke('subtitles:saveCustomFiles', filePath, paths),
   getMediaInfo: (filePath) =>
     fetch(`http://127.0.0.1:39281/info?file=${encodeURIComponent(filePath)}`).then((r) => r.json()),
   

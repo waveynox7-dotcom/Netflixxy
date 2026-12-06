@@ -25,6 +25,7 @@ const SETTINGS_FILE = path.join(APP_DATA_DIR, 'settings.json');
 const LIBRARY_FILE = path.join(APP_DATA_DIR, 'library.json');
 const PROGRESS_FILE = path.join(APP_DATA_DIR, 'progress.json');
 const WATCHED_FILE = path.join(APP_DATA_DIR, 'watched.json');
+const SUBTITLE_PREFS_FILE = path.join(APP_DATA_DIR, 'subtitle-prefs.json');
 
 // Ensure base directories exist
 function ensureDirs() {
@@ -89,7 +90,8 @@ export const Store = {
       settingsFile: SETTINGS_FILE,
       libraryFile: LIBRARY_FILE,
       progressFile: PROGRESS_FILE,
-      watchedFile: WATCHED_FILE
+      watchedFile: WATCHED_FILE,
+      subtitlePrefsFile: SUBTITLE_PREFS_FILE
     };
   },
 
@@ -287,5 +289,53 @@ export const Store = {
     list = list.filter((item) => item.id !== id);
     atomicWriteJson(WATCHED_FILE, list);
     return list;
+  },
+
+  // Subtitle Preferences & Custom Subtitle Files (Persistent across restarts)
+  getSubtitleState() {
+    const raw = readJsonSafe(SUBTITLE_PREFS_FILE, { mediaPrefs: {}, customFiles: {} });
+    return {
+      mediaPrefs: raw && typeof raw.mediaPrefs === 'object' && raw.mediaPrefs ? raw.mediaPrefs : {},
+      customFiles: raw && typeof raw.customFiles === 'object' && raw.customFiles ? raw.customFiles : {}
+    };
+  },
+
+  getSubtitlePref(mediaKey) {
+    if (!mediaKey) return null;
+    const state = this.getSubtitleState();
+    return state.mediaPrefs[mediaKey] || null;
+  },
+
+  saveSubtitlePref(mediaKey, pref) {
+    if (!mediaKey || !pref) return null;
+    const state = this.getSubtitleState();
+    state.mediaPrefs[mediaKey] = {
+      ...pref,
+      updatedAt: Date.now()
+    };
+    atomicWriteJson(SUBTITLE_PREFS_FILE, state);
+    return state.mediaPrefs[mediaKey];
+  },
+
+  getCustomSubtitles(filePath) {
+    if (!filePath) return [];
+    const state = this.getSubtitleState();
+    const list = state.customFiles[filePath];
+    return Array.isArray(list) ? list : [];
+  },
+
+  saveCustomSubtitles(filePath, paths) {
+    if (!filePath) return [];
+    const state = this.getSubtitleState();
+    const cleanPaths = Array.isArray(paths)
+      ? paths.filter((p) => typeof p === 'string' && p.trim().length > 0)
+      : [];
+    if (cleanPaths.length > 0) {
+      state.customFiles[filePath] = cleanPaths;
+    } else {
+      delete state.customFiles[filePath];
+    }
+    atomicWriteJson(SUBTITLE_PREFS_FILE, state);
+    return cleanPaths;
   }
 };

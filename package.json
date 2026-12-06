@@ -7,10 +7,11 @@
   "main": "electron/main.js",
   "scripts": {
     "dev": "vite",
-    "start": "electron .",
+    "start": "cargo run --manifest-path src-tauri/Cargo.toml",
     "build": "vite build",
-    "dist:win": "npm run build && electron-builder --win nsis",
-    "publish:win": "npm run build && electron-builder --win nsis --publish always",
+    "rust:check": "cargo check --manifest-path src-tauri/Cargo.toml",
+    "rust:build": "npm run build && cargo build --release --features custom-protocol --manifest-path src-tauri/Cargo.toml",
+    "dist:win": "npm run build && cargo build --release --features custom-protocol --manifest-path src-tauri/Cargo.toml",
     "test:parser": "node electron/scanner/test-parser.js",
     "test:store": "node electron/db/test-store.js"
   },

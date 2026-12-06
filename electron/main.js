@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu, globalShortcut, screen, shell, nativeImage, powerSaveBlocker } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, globalShortcut, screen, shell, nativeImage, powerSaveBlocker, dialog } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -588,6 +588,23 @@ app.whenReady().then(() => {
     return Store.saveProgress(filePath, data);
   });
 
+  // Subtitle preference IPC handlers (persisted to disk)
+  ipcMain.handle('subtitles:getPref', async (_event, mediaKey) => {
+    return Store.getSubtitlePref(mediaKey);
+  });
+
+  ipcMain.handle('subtitles:savePref', async (_event, mediaKey, pref) => {
+    return Store.saveSubtitlePref(mediaKey, pref);
+  });
+
+  ipcMain.handle('subtitles:getCustomFiles', async (_event, filePath) => {
+    return Store.getCustomSubtitles(filePath);
+  });
+
+  ipcMain.handle('subtitles:saveCustomFiles', async (_event, filePath, paths) => {
+    return Store.saveCustomSubtitles(filePath, paths);
+  });
+
   // Watched shows IPC handlers
   ipcMain.handle('watched:getAll', async () => {
     return Store.getWatchedShows();
@@ -607,6 +624,22 @@ app.whenReady().then(() => {
 
   ipcMain.handle('thumbnail:generate', async (_event, filePath) => {
     return generateThumbnail(filePath);
+  });
+
+  ipcMain.handle('dialog:openSubtitleFile', async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { canceled: true, filePath: null };
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Subtitle File',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Subtitle Files', extensions: ['srt', 'vtt', 'ass', 'ssa', 'sub'] },
+        { name: 'All Files', extensions: ['*'] }
+      ]
+    });
+    if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+      return { canceled: true, filePath: null };
+    }
+    return { canceled: false, filePath: result.filePaths[0] };
   });
 
   ipcMain.handle('player:playbackStatus', async (_event, status) => {

@@ -2,7 +2,11 @@ import net from 'net';
 import crypto from 'crypto';
 
 const DEFAULT_CLIENT_ID = '868487355114323968'; // Netflix application ID on Discord
-const APP_ICON_URL = 'https://raw.githubusercontent.com/waveynox7-dotcom/NetFlixxy/main/assets/icon.png';
+const APP_ICON_CANDIDATES = [
+  'https://raw.githubusercontent.com/waveynox7-dotcom/NetFlixxy/main/assets/icon.png',
+  'https://raw.githubusercontent.com/not-amey/NetFlixxy/main/assets/icon.png'
+];
+const FALLBACK_APP_ICON_URL = APP_ICON_CANDIDATES[1];
 
 class DiscordRPC {
   constructor() {
@@ -15,8 +19,24 @@ class DiscordRPC {
     this.queuedActivity = null;
     this.throttleTimer = null;
     this.posterCache = new Map();
+    this.resolvedAppIconUrl = null;
     this.appStartTime = Math.floor(Date.now() / 1000);
     this.enabled = true;
+  }
+
+  async getAppIconUrl() {
+    if (this.resolvedAppIconUrl) return this.resolvedAppIconUrl;
+    for (const url of APP_ICON_CANDIDATES) {
+      try {
+        const res = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(4000) });
+        if (res.ok) {
+          this.resolvedAppIconUrl = url;
+          return url;
+        }
+      } catch {}
+    }
+    this.resolvedAppIconUrl = FALLBACK_APP_ICON_URL;
+    return this.resolvedAppIconUrl;
   }
 
   setClientId(clientId) {
@@ -143,8 +163,40 @@ class DiscordRPC {
     }
   }
 
+  async searchCinemeta(category, query, targetLower) {
+    try {
+      const cinemetaUrl = `https://v3-cinemeta.strem.io/catalog/${category}/top/search=${encodeURIComponent(query)}.json`;
+      const res = await fetch(cinemetaUrl, { signal: AbortSignal.timeout(10000) });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const metas = data.metas || [];
+      const exact = metas.find((m) => m.name && m.name.toLowerCase() === targetLower);
+      const poster = (exact && exact.poster) || (metas[0] && metas[0].poster);
+      return poster && poster.startsWith('http') ? poster : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async searchTvMaze(query, targetLower) {
+    try {
+      const tvUrl = `https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(query)}`;
+      const res = await fetch(tvUrl, { signal: AbortSignal.timeout(10000) });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const showName = (data.name || '').toLowerCase();
+      if (showName === targetLower || (showName.includes(targetLower) && !showName.includes('korea') && !showName.includes('spin-off'))) {
+        const poster = data.image?.original || data.image?.medium;
+        return poster && poster.startsWith('http') ? poster : null;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   async fetchOnlinePoster(title, type = 'movie') {
-    if (!title) return APP_ICON_URL;
+    if (!title) return this.getAppIconUrl();
     const cacheKey = `${title}_${type}`.toLowerCase();
     if (this.posterCache.has(cacheKey)) {
       return this.posterCache.get(cacheKey);
@@ -157,63 +209,28 @@ class DiscordRPC {
       .replace(/\s+/g, ' ')
       .trim();
 
-    const isSeries = (type === 'series' || type === 'anime');
-    const targetLower = (cleanTitle || title).toLowerCase();
+    const query = cleanTitle || title;
+    const targetLower = query.toLowerCase();
+    const isSeries = type === 'series' || type === 'anime';
 
-    // 1. Try Cinemeta first (has standard IMDb titles & IDs, accurately distinguishing original from spin-offs like Korea)
-    try {
-      const cinemetaType = isSeries ? 'series' : 'movie';
-      const cinemetaUrl = `https://v3-cinemeta.strem.io/catalog/${cinemetaType}/top/search=${encodeURIComponent(cleanTitle || title)}.json`;
-      const res = await fetch(cinemetaUrl, { signal: AbortSignal.timeout(3500) });
-      if (res.ok) {
-        const data = await res.json();
-        const metas = data.metas || [];
-        const exact = metas.find(m => m.name && m.name.toLowerCase() === targetLower);
-        const poster = (exact && exact.poster) || (metas[0] && metas[0].poster);
-        if (poster && poster.startsWith('http')) {
-          this.posterCache.set(cacheKey, poster);
-          return poster;
-        }
-      }
-    } catch {}
-
-    // 2. Try Cinemeta opposite category
-    try {
-      const cinemetaType = isSeries ? 'movie' : 'series';
-      const cinemetaUrl = `https://v3-cinemeta.strem.io/catalog/${cinemetaType}/top/search=${encodeURIComponent(cleanTitle || title)}.json`;
-      const res = await fetch(cinemetaUrl, { signal: AbortSignal.timeout(3500) });
-      if (res.ok) {
-        const data = await res.json();
-        const metas = data.metas || [];
-        const exact = metas.find(m => m.name && m.name.toLowerCase() === targetLower);
-        const poster = (exact && exact.poster) || (metas[0] && metas[0].poster);
-        if (poster && poster.startsWith('http')) {
-          this.posterCache.set(cacheKey, poster);
-          return poster;
-        }
-      }
-    } catch {}
-
-    // 3. Fallback to TVMaze for series (strictly excluding spin-offs unless asked)
+    let poster = null;
     if (isSeries) {
-      try {
-        const tvUrl = `https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(cleanTitle || title)}`;
-        const res = await fetch(tvUrl, { signal: AbortSignal.timeout(3500) });
-        if (res.ok) {
-          const data = await res.json();
-          const showName = (data.name || '').toLowerCase();
-          if (showName === targetLower || (showName.includes(targetLower) && !showName.includes('korea') && !showName.includes('spin-off'))) {
-            const poster = data.image?.original || data.image?.medium;
-            if (poster && poster.startsWith('http')) {
-              this.posterCache.set(cacheKey, poster);
-              return poster;
-            }
-          }
-        }
-      } catch {}
+      // Strictly resolve series from TV catalogs first; never cross-match unrelated movies
+      poster =
+        (await this.searchCinemeta('series', query, targetLower)) ||
+        (await this.searchTvMaze(query, targetLower));
+    } else {
+      poster =
+        (await this.searchCinemeta('movie', query, targetLower)) ||
+        (await this.searchCinemeta('series', query, targetLower));
     }
 
-    return APP_ICON_URL;
+    if (poster) {
+      this.posterCache.set(cacheKey, poster);
+      return poster;
+    }
+
+    return this.getAppIconUrl();
   }
 
   setActivity(activity) {
@@ -270,11 +287,12 @@ class DiscordRPC {
     this.sendActivity(null);
   }
 
-  setBrowsing(mediaStats) {
+  async setBrowsing(mediaStats) {
     if (!this.enabled) return;
     const statsStr = mediaStats
       ? `${mediaStats.movies || 0} Movies • ${mediaStats.series || 0} Series`
       : 'Browsing Media';
+    const appIconUrl = await this.getAppIconUrl();
 
     this.setActivity({
       type: 3, // WATCHING
@@ -284,9 +302,9 @@ class DiscordRPC {
         start: this.appStartTime
       },
       assets: {
-        large_image: APP_ICON_URL,
+        large_image: appIconUrl,
         large_text: 'NetFlixxy',
-        small_image: APP_ICON_URL,
+        small_image: appIconUrl,
         small_text: 'NetFlixxy'
       },
       instance: false
@@ -332,8 +350,11 @@ class DiscordRPC {
       timestamps = { start: startSec, end: endSec };
     }
 
-    // Resolve show/movie poster for large_image
-    const posterUrl = await this.fetchOnlinePoster(item.title, item.type);
+    // Resolve show/movie poster and app badge icon
+    const [posterUrl, appIconUrl] = await Promise.all([
+      this.fetchOnlinePoster(item.title, item.type),
+      this.getAppIconUrl()
+    ]);
 
     this.setActivity({
       type: 3, // WATCHING (renders live timeline progress bar on Discord)
@@ -341,9 +362,9 @@ class DiscordRPC {
       state,
       timestamps,
       assets: {
-        large_image: posterUrl || APP_ICON_URL,
+        large_image: posterUrl || appIconUrl,
         large_text: title,
-        small_image: APP_ICON_URL,
+        small_image: appIconUrl,
         small_text: 'NetFlixxy'
       },
       instance: true

@@ -57,6 +57,123 @@ const activeLiveJobs = new Map(); // playerKey -> { child, targetFile, start, au
 const activePrefetchJobs = new Map(); // playerKey -> { child, targetFile, start, audioIndex }
 const pendingTranscodes = new Map(); // segKey -> Promise
 
+const TEXT_SUBTITLE_CODECS = new Set(['subrip', 'srt', 'ass', 'ssa', 'webvtt', 'mov_text', 'text', 'vtt']);
+const pendingSubExtractions = new Map(); // targetFile -> Promise<void>
+let activePrewarmJob = null; // { targetFile, child }
+
+function getEmbeddedSubCachePath(targetFile, streamIndex) {
+  const hashKey = crypto.createHash('sha256').update(targetFile + '::stream_' + streamIndex).digest('hex').slice(0, 32);
+  return path.join(SUB_CACHE_DIR, `${hashKey}.vtt`);
+}
+
+function hasValidSubCache(cachedPath) {
+  try {
+    return fs.existsSync(cachedPath) && fs.statSync(cachedPath).size > 10;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Extracts all uncached text embedded subtitle tracks for targetFile in a single sequential pass
+ * to avoid scanning multi-hundred-MB MKVs separately per subtitle track.
+ */
+function extractEmbeddedSubtitlesSinglePass(targetFile, requestedStreamIndex = null, { lowPriority = false } = {}) {
+  const existing = pendingSubExtractions.get(targetFile);
+  if (existing) {
+    if (!lowPriority && activePrewarmJob?.targetFile === targetFile && activePrewarmJob.child?.pid) {
+      try { os.setPriority(activePrewarmJob.child.pid, os.constants.priority.PRIORITY_NORMAL); } catch {}
+    }
+    return existing;
+  }
+
+  // Only keep one background prewarm active at a time so switching episodes does not thrash disk I/O
+  if (activePrewarmJob && activePrewarmJob.targetFile !== targetFile) {
+    try { activePrewarmJob.child.kill('SIGKILL'); } catch {}
+    activePrewarmJob = null;
+  }
+
+  const promise = (async () => {
+    const details = await getMediaDetails(targetFile);
+    const candidates = [];
+    const seenStreams = new Set();
+
+    for (const t of (details?.subtitleTracks || [])) {
+      if (t.type !== 'embedded' || t.streamIndex === undefined) continue;
+      const codec = (t.codec || '').toLowerCase();
+      if (!TEXT_SUBTITLE_CODECS.has(codec) && t.streamIndex !== requestedStreamIndex) continue;
+      const cachedPath = getEmbeddedSubCachePath(targetFile, t.streamIndex);
+      if (!hasValidSubCache(cachedPath)) {
+        candidates.push({ streamIndex: t.streamIndex, cachedPath, tempPath: `${cachedPath}.part.${process.pid}.vtt` });
+        seenStreams.add(t.streamIndex);
+      }
+    }
+
+    if (requestedStreamIndex !== null && requestedStreamIndex !== undefined && !seenStreams.has(requestedStreamIndex)) {
+      const cachedPath = getEmbeddedSubCachePath(targetFile, requestedStreamIndex);
+      if (!hasValidSubCache(cachedPath)) {
+        candidates.push({ streamIndex: requestedStreamIndex, cachedPath, tempPath: `${cachedPath}.part.${process.pid}.vtt` });
+      }
+    }
+
+    if (candidates.length === 0) return;
+
+    const runFfmpeg = (ffArgs) => new Promise((resolveRun) => {
+      const child = spawn(getFfmpegPath(), ffArgs, { windowsHide: true });
+      if (lowPriority && child.pid) {
+        try { os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch {}
+        activePrewarmJob = { targetFile, child };
+      }
+      child.on('close', (code) => {
+        if (activePrewarmJob?.child === child) activePrewarmJob = null;
+        resolveRun(code === 0);
+      });
+      child.on('error', () => {
+        if (activePrewarmJob?.child === child) activePrewarmJob = null;
+        resolveRun(false);
+      });
+    });
+
+    const args = ['-v', 'error', '-y', '-vn', '-an', '-dn', '-i', targetFile];
+    for (const item of candidates) {
+      args.push('-map', `0:${item.streamIndex}`, '-c:s', 'webvtt', item.tempPath);
+    }
+
+    const ok = await runFfmpeg(args);
+    for (const item of candidates) {
+      try {
+        if (ok && fs.existsSync(item.tempPath) && fs.statSync(item.tempPath).size > 0) {
+          fs.renameSync(item.tempPath, item.cachedPath);
+        } else if (fs.existsSync(item.tempPath)) {
+          fs.unlinkSync(item.tempPath);
+        }
+      } catch {}
+    }
+
+    if (requestedStreamIndex !== null && requestedStreamIndex !== undefined) {
+      const reqCachedPath = getEmbeddedSubCachePath(targetFile, requestedStreamIndex);
+      if (!hasValidSubCache(reqCachedPath)) {
+        const reqTempPath = `${reqCachedPath}.single.${process.pid}.vtt`;
+        const singleOk = await runFfmpeg(['-v', 'error', '-y', '-vn', '-an', '-dn', '-i', targetFile, '-map', `0:${requestedStreamIndex}`, '-c:s', 'webvtt', reqTempPath]);
+        try {
+          if (singleOk && fs.existsSync(reqTempPath) && fs.statSync(reqTempPath).size > 0) {
+            fs.renameSync(reqTempPath, reqCachedPath);
+          } else if (fs.existsSync(reqTempPath)) {
+            fs.unlinkSync(reqTempPath);
+          }
+        } catch {}
+      }
+    }
+  })().finally(() => {
+    if (pendingSubExtractions.get(targetFile) === promise) {
+      pendingSubExtractions.delete(targetFile);
+    }
+  });
+
+  pendingSubExtractions.set(targetFile, promise);
+  return promise;
+}
+
 function getSegmentHash(targetFile, audioIndex, start, dur = 6, playerKey = 'main') {
   const roundedStart = Math.round(start * 1000) / 1000;
   const roundedDur = Math.round(dur * 1000) / 1000;
@@ -348,8 +465,9 @@ function srtToVtt(srtContent) {
   return (
     'WEBVTT\n\n' +
     srtContent
+      .replace(/^\uFEFF/, '')
       .replace(/\r\n|\r/g, '\n')
-      .replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2')
+      .replace(/(\d{1,2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2')
   );
 }
 
@@ -1502,13 +1620,11 @@ async function handleRequest(req, res) {
       try {
         const streamParam = parsedUrl.query.streamIndex !== undefined ? parsedUrl.query.streamIndex : parsedUrl.query.stream;
         if (streamParam !== undefined && streamParam !== null && streamParam !== '') {
-          // Extract embedded subtitle track using ffprobe stream index
+          // Extract embedded subtitle track using ffprobe stream index (single-pass across text tracks)
           const streamIndex = parseInt(streamParam, 10);
-          // Key parsed cache by video's absolute path plus subtitle stream
-          const hashKey = crypto.createHash('sha256').update(targetFile + '::stream_' + streamIndex).digest('hex').slice(0, 32);
-          const cachedPath = path.join(SUB_CACHE_DIR, `${hashKey}.vtt`);
+          const cachedPath = getEmbeddedSubCachePath(targetFile, streamIndex);
 
-          if (fs.existsSync(cachedPath) && fs.statSync(cachedPath).size > 100) {
+          if (hasValidSubCache(cachedPath)) {
             res.writeHead(200, {
               'Content-Type': 'text/vtt; charset=utf-8',
               'Cache-Control': 'public, max-age=86400'
@@ -1517,23 +1633,24 @@ async function handleRequest(req, res) {
             return;
           }
 
-          const tempCachedPath = `${cachedPath}.part.vtt`;
-          execFile(getFfmpegPath(), ['-v', 'error', '-y', '-i', targetFile, '-map', `0:${streamIndex}`, '-c:s', 'webvtt', tempCachedPath], (err) => {
-            if (err || !fs.existsSync(tempCachedPath)) {
+          extractEmbeddedSubtitlesSinglePass(targetFile, streamIndex, { lowPriority: false })
+            .then(() => {
+              if (!hasValidSubCache(cachedPath)) {
+                res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8' });
+                res.end('WEBVTT\n\n');
+                return;
+              }
+              res.writeHead(200, {
+                'Content-Type': 'text/vtt; charset=utf-8',
+                'Cache-Control': 'public, max-age=86400'
+              });
+              fs.createReadStream(cachedPath).pipe(res);
+            })
+            .catch((err) => {
               console.warn('[StreamServer] Failed to extract sub track at stream index', streamIndex, err);
               res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8' });
               res.end('WEBVTT\n\n');
-              return;
-            }
-            try {
-              fs.renameSync(tempCachedPath, cachedPath);
-            } catch {}
-            res.writeHead(200, {
-              'Content-Type': 'text/vtt; charset=utf-8',
-              'Cache-Control': 'public, max-age=86400'
             });
-            fs.createReadStream(cachedPath).pipe(res);
-          });
           return;
         }
 
@@ -1559,24 +1676,44 @@ async function handleRequest(req, res) {
           return;
         }
 
-        const content = fs.readFileSync(targetFile, 'utf-8');
-        let vttOutput = '';
-        if (ext === '.srt') {
-          vttOutput = srtToVtt(content);
-        } else if (ext === '.ass' || ext === '.ssa') {
-          vttOutput = assToVtt(content);
-        } else {
-          vttOutput = content;
-        }
-        try {
-          fs.writeFileSync(cachedPath, vttOutput, 'utf-8');
-        } catch {}
+        if (ext === '.srt' || ext === '.ass' || ext === '.ssa') {
+          const content = fs.readFileSync(targetFile, 'utf-8').replace(/^\uFEFF/, '');
+          const vttOutput = ext === '.srt' ? srtToVtt(content) : assToVtt(content);
+          try {
+            fs.writeFileSync(cachedPath, vttOutput, 'utf-8');
+          } catch {}
 
-        res.writeHead(200, {
-          'Content-Type': 'text/vtt; charset=utf-8',
-          'Cache-Control': 'public, max-age=86400'
-        });
-        res.end(vttOutput);
+          res.writeHead(200, {
+            'Content-Type': 'text/vtt; charset=utf-8',
+            'Cache-Control': 'public, max-age=86400'
+          });
+          res.end(vttOutput);
+        } else {
+          // Convert other subtitle formats (e.g. .sub) via ffmpeg
+          const tempCachedPath = `${cachedPath}.part.vtt`;
+          execFile(getFfmpegPath(), ['-v', 'error', '-y', '-i', targetFile, '-c:s', 'webvtt', tempCachedPath], (err) => {
+            if (err || !fs.existsSync(tempCachedPath)) {
+              try {
+                const raw = fs.readFileSync(targetFile, 'utf-8').replace(/^\uFEFF/, '');
+                const fallbackVtt = srtToVtt(raw);
+                res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8' });
+                res.end(fallbackVtt);
+              } catch {
+                res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8' });
+                res.end('WEBVTT\n\n');
+              }
+              return;
+            }
+            try {
+              fs.renameSync(tempCachedPath, cachedPath);
+            } catch {}
+            res.writeHead(200, {
+              'Content-Type': 'text/vtt; charset=utf-8',
+              'Cache-Control': 'public, max-age=86400'
+            });
+            fs.createReadStream(cachedPath).pipe(res);
+          });
+        }
       } catch (e) {
         res.writeHead(500);
         res.end(e.message);
@@ -1595,6 +1732,20 @@ async function handleRequest(req, res) {
         const details = await getMediaDetails(targetFile);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(details));
+
+        // Pre-warm all embedded text subtitle tracks in one low-priority pass so switching to Dubtitle/SDH is instant
+        const hasUncachedTextSub = (details?.subtitleTracks || []).some((t) => {
+          if (t.type !== 'embedded' || t.streamIndex === undefined) return false;
+          if (!TEXT_SUBTITLE_CODECS.has((t.codec || '').toLowerCase())) return false;
+          return !hasValidSubCache(getEmbeddedSubCachePath(targetFile, t.streamIndex));
+        });
+        if (hasUncachedTextSub && !pendingSubExtractions.has(targetFile)) {
+          setTimeout(() => {
+            if (!pendingSubExtractions.has(targetFile)) {
+              extractEmbeddedSubtitlesSinglePass(targetFile, null, { lowPriority: true }).catch(() => {});
+            }
+          }, 400);
+        }
       } catch (e) {
         res.writeHead(500);
         res.end(JSON.stringify({ error: e.message }));

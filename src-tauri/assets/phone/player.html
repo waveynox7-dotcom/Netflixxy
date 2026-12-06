@@ -1,0 +1,962 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#000000">
+  <title>__PAGE_TITLE__ • NetFlixxy</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #000;
+      color: #fff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      overflow: hidden;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .player-container {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      background: #000;
+      overflow: hidden;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      background: #000;
+      object-fit: contain;
+      outline: none;
+    }
+
+    /* Double-tap hit zones (Left & Right halves) */
+    .tap-zone {
+      position: absolute;
+      top: 60px;
+      bottom: 70px;
+      width: 50%;
+      z-index: 20;
+    }
+    .tap-zone.left { left: 0; }
+    .tap-zone.right { right: 0; }
+
+    /* Skip Indicator Animation */
+    .skip-indicator {
+      position: absolute;
+      top: 50%;
+      transform: translateY(-50%);
+      background: rgba(0, 0, 0, 0.75);
+      border: 1px solid rgba(229, 9, 20, 0.6);
+      color: #fff;
+      padding: 14px 22px;
+      border-radius: 30px;
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: 0.5px;
+      z-index: 35;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.2s, transform 0.2s;
+    }
+    .skip-indicator.left { left: 15%; }
+    .skip-indicator.right { right: 15%; }
+    .skip-indicator.show {
+      opacity: 1;
+      transform: translateY(-50%) scale(1.08);
+    }
+
+    /* Top Title Bar */
+    .top-bar {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      z-index: 40;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 16px;
+      background: linear-gradient(180deg, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0) 100%);
+      transition: opacity 0.3s ease, transform 0.3s ease;
+    }
+    .top-bar.hidden {
+      opacity: 0;
+      transform: translateY(-10px);
+      pointer-events: none;
+    }
+    .back-btn {
+      color: #fff;
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(255,255,255,0.18);
+      backdrop-filter: blur(8px);
+      padding: 6px 12px;
+      border-radius: 16px;
+    }
+    .media-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: #fff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      flex: 1;
+    }
+    .control-btn {
+      background: rgba(255,255,255,0.18);
+      border: 1px solid rgba(255,255,255,0.25);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: 16px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      backdrop-filter: blur(8px);
+    }
+    .control-btn.active {
+      background: #e50914;
+      border-color: #e50914;
+    }
+
+    /* Bottom Controls */
+    .bottom-controls {
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      width: 100%;
+      z-index: 40;
+      padding: 12px 16px 20px 16px;
+      background: linear-gradient(0deg, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0) 100%);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      transition: opacity 0.3s ease, transform 0.3s ease;
+    }
+    .bottom-controls.hidden {
+      opacity: 0;
+      transform: translateY(10px);
+      pointer-events: none;
+    }
+    .timeline-container {
+      width: 100%;
+      display: flex;
+      align-items: center;
+    }
+    .timeline {
+      width: 100%;
+      height: 4px;
+      -webkit-appearance: none;
+      appearance: none;
+      background: rgba(255,255,255,0.25);
+      border-radius: 2px;
+      outline: none;
+      cursor: pointer;
+    }
+    .timeline::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #e50914;
+      cursor: pointer;
+    }
+    .controls-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .controls-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .play-pause-btn {
+      background: none;
+      border: none;
+      color: #fff;
+      font-size: 20px;
+      cursor: pointer;
+      padding: 4px;
+    }
+    .time-display {
+      font-size: 12px;
+      font-weight: 500;
+      color: #ccc;
+      font-variant-numeric: tabular-nums;
+    }
+    .fullscreen-btn {
+      background: none;
+      border: none;
+      color: #fff;
+      font-size: 16px;
+      cursor: pointer;
+      padding: 4px;
+    }
+
+    /* Audio / Subtitle Modals */
+    .menu-modal {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      width: 100%;
+      background: #181818;
+      border-top-left-radius: 16px;
+      border-top-right-radius: 16px;
+      z-index: 100;
+      display: none;
+      flex-direction: column;
+      max-height: 60vh;
+      box-shadow: 0 -4px 20px rgba(0,0,0,0.8);
+      animation: menuUp 0.2s ease-out;
+    }
+    .menu-modal.active {
+      display: flex;
+    }
+    @keyframes menuUp {
+      from { transform: translateY(100%); }
+      to { transform: translateY(0); }
+    }
+    .menu-header {
+      padding: 14px 16px;
+      border-bottom: 1px solid #282828;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .menu-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: #fff;
+    }
+    .menu-close {
+      background: none;
+      border: none;
+      color: #aaa;
+      font-size: 20px;
+      cursor: pointer;
+    }
+    .menu-list {
+      overflow-y: auto;
+      padding: 8px 0 20px 0;
+    }
+    .menu-item {
+      padding: 12px 16px;
+      font-size: 14px;
+      color: #ddd;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+      border-bottom: 1px solid #222;
+    }
+    .menu-item:active {
+      background: #252525;
+    }
+    .menu-item.selected {
+      color: #e50914;
+      font-weight: 700;
+    }
+
+    .toast {
+      position: absolute;
+      bottom: 80px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(20,20,20,0.92);
+      border: 1px solid rgba(229,9,20,0.6);
+      color: #fff;
+      padding: 8px 16px;
+      border-radius: 20px;
+      font-size: 13px;
+      font-weight: 600;
+      z-index: 60;
+      opacity: 0;
+      transition: opacity 0.3s;
+      pointer-events: none;
+    }
+    .toast.show {
+      opacity: 1;
+    }
+  </style>
+  <script src="/hls.min.js"></script>
+</head>
+<body>
+  <div class="player-container" id="playerContainer">
+    <!-- Top Bar -->
+    <div class="top-bar" id="topBar">
+      <a href="/" class="back-btn">←</a>
+      <div class="media-title">__HEADER_TITLE__</div>
+      <button class="control-btn" id="audioBtn" onclick="toggleAudioMenu()">🔊 Audio</button>
+      <button class="control-btn" id="subBtn" onclick="toggleSubMenu()">💬 Subtitles</button>
+    </div>
+
+    <!-- Video Element -->
+    <video id="videoPlayer" playsinline></video>
+
+    <!-- Tap Detection Zones -->
+    <div class="tap-zone left" id="tapLeft" onclick="handleTapLeft()"></div>
+    <div class="tap-zone right" id="tapRight" onclick="handleTapRight()"></div>
+
+    <!-- Skip Amount Overlays -->
+    <div class="skip-indicator left" id="skipIndicatorLeft">◀◀ 10s</div>
+    <div class="skip-indicator right" id="skipIndicatorRight">10s ▶▶</div>
+
+    <!-- Bottom Controls -->
+    <div class="bottom-controls" id="bottomControls">
+      <div class="timeline-container">
+        <input type="range" class="timeline" id="timeline" min="0" max="100" value="0" step="0.1" />
+      </div>
+      <div class="controls-row">
+        <div class="controls-left">
+          <button class="play-pause-btn" id="playPauseBtn" onclick="togglePlayPause()">▶</button>
+          __NEXT_EP_BTN__
+          <div class="time-display" id="timeDisplay">0:00 / 0:00</div>
+        </div>
+        <button class="fullscreen-btn" id="fullscreenBtn" onclick="toggleFullscreen()">⛶</button>
+      </div>
+    </div>
+
+    <!-- Up Next Countdown Overlay -->
+    <div class="up-next-overlay" id="upNextOverlay" style="display:none;position:absolute;bottom:70px;right:16px;background:rgba(20,20,20,0.95);border:1px solid #e50914;border-radius:12px;padding:12px 16px;z-index:90;color:#fff;box-shadow:0 8px 24px rgba(0,0,0,0.8);max-width:280px;">
+      <div style="font-size:11px;text-transform:uppercase;color:#aaa;font-weight:700;margin-bottom:4px;">Up Next in <span id="upNextTimer">5</span>s</div>
+      <div id="upNextTitle" style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:8px;"></div>
+      <div style="display:flex;gap:8px;">
+        <button onclick="playNextEpisode()" style="background:#e50914;color:#fff;border:none;border-radius:6px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;">Play Now</button>
+        <button onclick="cancelUpNext()" style="background:rgba(255,255,255,0.2);color:#fff;border:none;border-radius:6px;padding:6px 10px;font-size:12px;cursor:pointer;">Cancel</button>
+      </div>
+    </div>
+
+    <!-- Audio Selection Menu -->
+    <div class="menu-modal" id="audioModal">
+      <div class="menu-header">
+        <div class="menu-title">Audio Tracks</div>
+        <button class="menu-close" onclick="closeAudioMenu()">&times;</button>
+      </div>
+      <div class="menu-list" id="audioList"></div>
+    </div>
+
+    <!-- Subtitle Selection Menu -->
+    <div class="menu-modal" id="subModal">
+      <div class="menu-header">
+        <div class="menu-title">Subtitles</div>
+        <button class="menu-close" onclick="closeSubMenu()">&times;</button>
+      </div>
+      <div class="menu-list" id="subList"></div>
+    </div>
+
+    <div class="toast" id="toast"></div>
+  </div>
+
+  <script>
+    const MEDIA_ITEM = __MEDIA_ITEM_JSON__;
+    const video = document.getElementById('videoPlayer');
+    const toast = document.getElementById('toast');
+    const topBar = document.getElementById('topBar');
+    const bottomControls = document.getElementById('bottomControls');
+    const playPauseBtn = document.getElementById('playPauseBtn');
+    const timeDisplay = document.getElementById('timeDisplay');
+    const timeline = document.getElementById('timeline');
+    const audioBtn = document.getElementById('audioBtn');
+    const subBtn = document.getElementById('subBtn');
+
+    let hlsInstance = null;
+    let currentAudioIndex = 0;
+    // CRITICAL: Subtitles start OFF on every video
+    let currentSubtitleIndex = -1; // -1 represents "Off"
+    let controlsTimer = null;
+    let controlsVisible = true;
+    let isSeeking = false;
+    let leftTapTimer = null;
+    let rightTapTimer = null;
+    let skipLeftHideTimer = null;
+    let skipRightHideTimer = null;
+
+    function showToast(msg) {
+      toast.textContent = msg;
+      toast.classList.add('show');
+      setTimeout(() => toast.classList.remove('show'), 2400);
+    }
+
+    function formatTime(s) {
+      if (!s || isNaN(s)) return '0:00';
+      const sec = Math.floor(s);
+      const m = Math.floor(sec / 60);
+      return m + ':' + String(sec % 60).padStart(2, '0');
+    }
+
+    // Auto-hide Controls after 3 seconds
+    function resetControlsTimer() {
+      clearTimeout(controlsTimer);
+      if (!video.paused) {
+        controlsTimer = setTimeout(hideControls, 3000);
+      }
+    }
+
+    function showControls() {
+      controlsVisible = true;
+      topBar.classList.remove('hidden');
+      bottomControls.classList.remove('hidden');
+      resetControlsTimer();
+    }
+
+    function hideControls() {
+      // Don't hide if audio or subtitle menu is currently open
+      if (document.getElementById('audioModal').classList.contains('active') ||
+          document.getElementById('subModal').classList.contains('active')) {
+        return;
+      }
+      controlsVisible = false;
+      topBar.classList.add('hidden');
+      bottomControls.classList.add('hidden');
+    }
+
+    function toggleControls() {
+      if (controlsVisible) {
+        hideControls();
+      } else {
+        showControls();
+      }
+    }
+
+    // Double-tap vs Single-tap detection
+    window.handleTapLeft = function() {
+      if (leftTapTimer) {
+        clearTimeout(leftTapTimer);
+        leftTapTimer = null;
+        skipTime(-10);
+        showSkipIndicator('left');
+      } else {
+        leftTapTimer = setTimeout(() => {
+          leftTapTimer = null;
+          toggleControls();
+        }, 260);
+      }
+    };
+
+    window.handleTapRight = function() {
+      if (rightTapTimer) {
+        clearTimeout(rightTapTimer);
+        rightTapTimer = null;
+        skipTime(10);
+        showSkipIndicator('right');
+      } else {
+        rightTapTimer = setTimeout(() => {
+          rightTapTimer = null;
+          toggleControls();
+        }, 260);
+      }
+    };
+
+    function skipTime(delta) {
+      const target = Math.max(0, Math.min(video.duration || 1e6, video.currentTime + delta));
+      video.currentTime = target;
+      updateTimeline();
+      resetControlsTimer();
+    }
+
+    function showSkipIndicator(side) {
+      if (side === 'left') {
+        const el = document.getElementById('skipIndicatorLeft');
+        el.classList.add('show');
+        clearTimeout(skipLeftHideTimer);
+        skipLeftHideTimer = setTimeout(() => el.classList.remove('show'), 700);
+      } else {
+        const el = document.getElementById('skipIndicatorRight');
+        el.classList.add('show');
+        clearTimeout(skipRightHideTimer);
+        skipRightHideTimer = setTimeout(() => el.classList.remove('show'), 700);
+      }
+    }
+
+    window.togglePlayPause = function() {
+      if (video.paused) {
+        video.play().catch(() => {});
+      } else {
+        video.pause();
+      }
+    };
+
+    // Keep phone screen awake during playback (prevents screen lock & Wi-Fi sleep after 15 mins)
+    let screenWakeLock = null;
+    async function requestScreenWakeLock() {
+      try {
+        if ('wakeLock' in navigator && !screenWakeLock) {
+          screenWakeLock = await navigator.wakeLock.request('screen');
+          screenWakeLock.addEventListener('release', () => { screenWakeLock = null; });
+        }
+      } catch (e) {}
+    }
+
+    function releaseScreenWakeLock() {
+      if (screenWakeLock) {
+        screenWakeLock.release().catch(() => {});
+        screenWakeLock = null;
+      }
+    }
+
+    video.addEventListener('play', () => {
+      playPauseBtn.textContent = '❚❚';
+      resetControlsTimer();
+      requestScreenWakeLock();
+      fetch('/playback-status?state=playing').catch(() => {});
+    });
+
+    video.addEventListener('pause', () => {
+      playPauseBtn.textContent = '▶';
+      showControls();
+      releaseScreenWakeLock();
+      fetch('/playback-status?state=paused').catch(() => {});
+      saveProgress(video.currentTime, video.duration, false, true);
+    });
+
+    video.addEventListener('timeupdate', () => {
+      if (!isSeeking) {
+        updateTimeline();
+      }
+    });
+
+    function updateTimeline() {
+      const cur = video.currentTime || 0;
+      const dur = video.duration || MEDIA_ITEM.duration || 0;
+      timeDisplay.textContent = formatTime(cur) + ' / ' + formatTime(dur);
+      if (dur > 0) {
+        timeline.value = (cur / dur) * 100;
+      }
+    }
+
+    timeline.addEventListener('input', () => {
+      isSeeking = true;
+      const dur = video.duration || MEDIA_ITEM.duration || 0;
+      if (dur > 0) {
+        const cur = (timeline.value / 100) * dur;
+        timeDisplay.textContent = formatTime(cur) + ' / ' + formatTime(dur);
+      }
+    });
+
+    timeline.addEventListener('change', () => {
+      isSeeking = false;
+      const dur = video.duration || MEDIA_ITEM.duration || 0;
+      if (dur > 0) {
+        video.currentTime = (timeline.value / 100) * dur;
+      }
+      resetControlsTimer();
+    });
+
+    window.toggleFullscreen = function() {
+      if (!document.fullscreenElement) {
+        document.getElementById('playerContainer').requestFullscreen().catch(() => {});
+      } else {
+        document.exitFullscreen().catch(() => {});
+      }
+    };
+
+    let lastSavedTime = -1;
+
+    // Save Progress every 5 seconds and on leave (lightweight, non-blocking)
+    function saveProgress(currentTime, duration, completed = false, immediate = false) {
+      if (!currentTime || isNaN(currentTime) || currentTime < 0) return;
+      const curFloor = Math.floor(currentTime);
+      if (!immediate && curFloor === lastSavedTime) return;
+      lastSavedTime = curFloor;
+
+      const payload = {
+        id: MEDIA_ITEM.id,
+        filePath: MEDIA_ITEM.filePath,
+        currentTime: curFloor,
+        duration: Math.floor(duration || MEDIA_ITEM.duration || 0),
+        completed: !!completed,
+        immediateFlush: !!immediate
+      };
+
+      fetch('/api/progress', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        keepalive: true
+      }).catch(() => {});
+    }
+
+    function flushLeaveProgress() {
+      if (!video.currentTime || video.currentTime <= 0) return;
+      fetch('/playback-status?state=paused').catch(() => {});
+      const payload = {
+        id: MEDIA_ITEM.id,
+        filePath: MEDIA_ITEM.filePath,
+        currentTime: Math.floor(video.currentTime),
+        duration: Math.floor(video.duration || MEDIA_ITEM.duration || 0),
+        completed: (video.duration > 0 && video.currentTime / video.duration >= 0.95),
+        immediateFlush: true
+      };
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon('/api/progress', new Blob([JSON.stringify(payload)], { type: 'application/json' }));
+      } else {
+        fetch('/api/progress', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          keepalive: true
+        }).catch(() => {});
+      }
+    }
+
+    setInterval(() => {
+      if (!video.paused && video.currentTime > 0) {
+        saveProgress(video.currentTime, video.duration);
+      }
+    }, 5000);
+
+    let upNextCountdown = null;
+    function showUpNextOverlay(nextEp) {
+      if (!nextEp) return;
+      const overlay = document.getElementById('upNextOverlay');
+      const timerEl = document.getElementById('upNextTimer');
+      const titleEl = document.getElementById('upNextTitle');
+      if (!overlay || !timerEl || !titleEl) return;
+      
+      const epLabel = 'S' + (nextEp.season || 1) + ':E' + (nextEp.episode || 1) + ' • ' + (nextEp.title || 'Next Episode');
+      titleEl.textContent = epLabel;
+      overlay.style.display = 'block';
+
+      let timeLeft = 5;
+      timerEl.textContent = timeLeft;
+      clearInterval(upNextCountdown);
+      upNextCountdown = setInterval(() => {
+        timeLeft--;
+        if (timeLeft <= 0) {
+          clearInterval(upNextCountdown);
+          playNextEpisode();
+        } else {
+          timerEl.textContent = timeLeft;
+        }
+      }, 1000);
+    }
+
+    window.cancelUpNext = function() {
+      clearInterval(upNextCountdown);
+      const overlay = document.getElementById('upNextOverlay');
+      if (overlay) overlay.style.display = 'none';
+    };
+
+    window.playNextEpisode = function() {
+      if (MEDIA_ITEM.nextEpisode && MEDIA_ITEM.nextEpisode.id) {
+        window.location.href = '/watch/' + encodeURIComponent(MEDIA_ITEM.nextEpisode.id);
+      }
+    };
+
+    video.addEventListener('ended', () => {
+      fetch('/playback-status?state=paused').catch(() => {});
+      saveProgress(video.duration, video.duration, true, true);
+      if (MEDIA_ITEM.nextEpisode) {
+        showUpNextOverlay(MEDIA_ITEM.nextEpisode);
+      }
+    });
+
+    window.addEventListener('beforeunload', () => {
+      flushLeaveProgress();
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        flushLeaveProgress();
+      }
+    });
+
+    // Audio Selection
+    window.toggleAudioMenu = function() {
+      const modal = document.getElementById('audioModal');
+      if (modal.classList.contains('active')) {
+        closeAudioMenu();
+      } else {
+        closeSubMenu();
+        renderAudioList();
+        modal.classList.add('active');
+        showControls();
+      }
+    };
+
+    window.closeAudioMenu = function() {
+      document.getElementById('audioModal').classList.remove('active');
+      resetControlsTimer();
+    };
+
+    function renderAudioList() {
+      const list = document.getElementById('audioList');
+      const tracks = MEDIA_ITEM.audioTracks || [];
+      if (tracks.length === 0) {
+        list.innerHTML = '<div style="padding:16px;color:#888;text-align:center;">Default Audio</div>';
+        return;
+      }
+      list.innerHTML = tracks.map((t, idx) => {
+        const isSel = idx === currentAudioIndex;
+        return '<div class="menu-item ' + (isSel ? 'selected' : '') + '" onclick="selectAudioTrack(' + idx + ')">' +
+          '<span>' + (t.label || ('Track ' + (idx + 1))) + '</span>' +
+          (isSel ? '<span>✓</span>' : '') +
+        '</div>';
+      }).join('');
+    }
+
+    window.selectAudioTrack = function(index) {
+      if (index === currentAudioIndex) {
+        closeAudioMenu();
+        return;
+      }
+      currentAudioIndex = index;
+      closeAudioMenu();
+      showToast('Switched audio: ' + (MEDIA_ITEM.audioTracks[index]?.label || ('Track ' + (index + 1))));
+
+      // For MKV on HLS, reload HLS source specifying chosen audio track
+      if (hlsInstance) {
+        const savedTime = video.currentTime;
+        const hlsUrl = '/hls/playlist.m3u8?file=' + encodeURIComponent(MEDIA_ITEM.filePath) + '&player=phone&audio=' + currentAudioIndex;
+        hlsInstance.loadSource(hlsUrl);
+        hlsInstance.once(Hls.Events.MANIFEST_PARSED, () => {
+          video.currentTime = savedTime;
+          video.play().catch(() => {});
+        });
+      } else if (!MEDIA_ITEM.isDirectPlayable) {
+        // Direct iOS Safari native HLS reload
+        const savedTime = video.currentTime;
+        video.src = '/hls/playlist.m3u8?file=' + encodeURIComponent(MEDIA_ITEM.filePath) + '&player=phone&audio=' + currentAudioIndex;
+        video.currentTime = savedTime;
+        video.play().catch(() => {});
+      }
+    };
+
+    // Subtitle Selection (Starts OFF by default)
+    window.toggleSubMenu = function() {
+      const modal = document.getElementById('subModal');
+      if (modal.classList.contains('active')) {
+        closeSubMenu();
+      } else {
+        closeAudioMenu();
+        renderSubList();
+        modal.classList.add('active');
+        showControls();
+      }
+    };
+
+    window.closeSubMenu = function() {
+      document.getElementById('subModal').classList.remove('active');
+      resetControlsTimer();
+    };
+
+    function renderSubList() {
+      const list = document.getElementById('subList');
+      const tracks = MEDIA_ITEM.subtitleTracks || [];
+      let html = '<div class="menu-item ' + (currentSubtitleIndex === -1 ? 'selected' : '') + '" onclick="selectSubTrack(-1)">' +
+        '<span>Off</span>' +
+        (currentSubtitleIndex === -1 ? '<span>✓</span>' : '') +
+      '</div>';
+
+      html += tracks.map((t, idx) => {
+        const isSel = idx === currentSubtitleIndex;
+        return '<div class="menu-item ' + (isSel ? 'selected' : '') + '" onclick="selectSubTrack(' + idx + ')">' +
+          '<span>' + (t.label || ('Subtitle ' + (idx + 1))) + '</span>' +
+          (isSel ? '<span>✓</span>' : '') +
+        '</div>';
+      }).join('');
+
+      list.innerHTML = html;
+    }
+
+    window.selectSubTrack = function(index) {
+      currentSubtitleIndex = index;
+      closeSubMenu();
+
+      // Remember subtitle preference for this show or movie
+      const subPrefKey = MEDIA_ITEM.seriesId || MEDIA_ITEM.seriesTitle || MEDIA_ITEM.id || MEDIA_ITEM.filePath || MEDIA_ITEM.title;
+      if (subPrefKey) {
+        const sKey = 'netflixxy_sub_' + subPrefKey;
+        try {
+          if (index === -1) {
+            localStorage.setItem(sKey, JSON.stringify({ off: true }));
+          } else {
+            const chosen = MEDIA_ITEM.subtitleTracks && MEDIA_ITEM.subtitleTracks[index];
+            if (chosen) {
+              localStorage.setItem(sKey, JSON.stringify({
+                off: false,
+                language: (chosen.language || '').toLowerCase().trim(),
+                label: (chosen.label || '').trim(),
+                isForced: Boolean(chosen.isForced || /forced/i.test(chosen.label || ''))
+              }));
+            }
+          }
+        } catch {}
+      }
+
+      // Disable any existing text tracks
+      for (let i = 0; i < video.textTracks.length; i++) {
+        video.textTracks[i].mode = 'disabled';
+      }
+
+      // Remove existing <track> elements
+      const existingTracks = video.querySelectorAll('track');
+      existingTracks.forEach(t => t.remove());
+
+      if (index === -1) {
+        subBtn.classList.remove('active');
+        showToast('Subtitles Off');
+        return;
+      }
+
+      const chosen = MEDIA_ITEM.subtitleTracks[index];
+      if (!chosen) return;
+
+      subBtn.classList.add('active');
+      showToast('Subtitles: ' + chosen.label);
+
+      // Add track element pointing to server converted VTT
+      const track = document.createElement('track');
+      track.kind = 'subtitles';
+      track.label = chosen.label;
+      track.srclang = chosen.language || 'en';
+      track.src = chosen.url;
+      track.default = true;
+      video.appendChild(track);
+
+      track.addEventListener('load', () => {
+        track.track.mode = 'showing';
+      });
+    };
+
+    // Auto-apply remembered subtitle preference if available; otherwise disabled (Off)
+    const initSubPrefKey = MEDIA_ITEM.seriesId || MEDIA_ITEM.seriesTitle || MEDIA_ITEM.id || MEDIA_ITEM.filePath || MEDIA_ITEM.title;
+    if (initSubPrefKey) {
+      try {
+        const raw = localStorage.getItem('netflixxy_sub_' + initSubPrefKey) || localStorage.getItem('netflixxy_series_sub_' + initSubPrefKey);
+        if (raw) {
+          const pref = JSON.parse(raw);
+          if (pref && !pref.off && (pref.language || pref.label)) {
+            const tracks = MEDIA_ITEM.subtitleTracks || [];
+            const prefForced = Boolean(pref.isForced || /forced/i.test(pref.label || ''));
+            let bestIdx = -1;
+            let bestScore = 0;
+            tracks.forEach((t, i) => {
+              const tForced = Boolean(t.isForced || /forced/i.test(t.label || ''));
+              if (tForced !== prefForced) return;
+              const subLang = (t.language || '').toLowerCase().trim();
+              const prefLang = (pref.language || '').toLowerCase().trim();
+              const subLabel = (t.label || '').toLowerCase().trim();
+              const prefLabel = (pref.label || '').toLowerCase().trim();
+              let score = 0;
+              if (subLabel && prefLabel && subLabel === prefLabel) score = 700;
+              else if (subLang && prefLang && subLang !== 'und' && prefLang !== 'und' && (subLang === prefLang || subLang.slice(0, 2) === prefLang.slice(0, 2))) score = 400;
+              else if (subLabel && prefLabel && (subLabel.includes(prefLabel) || prefLabel.includes(subLabel))) score = 300;
+              if (score > bestScore) { bestScore = score; bestIdx = i; }
+            });
+            if (bestIdx >= 0) {
+              selectSubTrack(bestIdx);
+            }
+          }
+        }
+      } catch {}
+    }
+
+    // Initialize Playback
+    const resumeSec = MEDIA_ITEM.initialProgress || 0;
+
+    if (MEDIA_ITEM.isDirectPlayable) {
+      const streamUrl = '/stream?file=' + encodeURIComponent(MEDIA_ITEM.filePath);
+      video.src = streamUrl;
+
+      const doSeek = () => {
+        if (resumeSec > 5 && Math.abs(video.currentTime - resumeSec) > 2) {
+          try {
+            video.currentTime = resumeSec;
+            showToast('Resuming from ' + formatTime(resumeSec));
+          } catch {}
+        }
+        video.play().catch(() => {});
+      };
+
+      video.addEventListener('loadedmetadata', doSeek, { once: true });
+      video.addEventListener('canplay', doSeek, { once: true });
+    } else {
+      // MKV, AC3, DTS, HEVC, multi-channel 5.1: HLS streaming with stereo downmix
+      if (typeof Hls !== 'undefined' && Hls.isSupported()) {
+        const hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: false,
+          backBufferLength: 30,
+          maxBufferLength: 30,
+          maxMaxBufferLength: 60,
+          maxBufferSize: 60 * 1000 * 1000,
+          maxBufferHole: 1.5,
+          highBufferWatchdogPeriod: 2,
+          nudgeMaxRetry: 10,
+          nudgeOffset: 0.2,
+          startPosition: resumeSec > 5 ? resumeSec : 0
+        });
+        hlsInstance = hls;
+
+        const hlsUrl = '/hls/playlist.m3u8?file=' + encodeURIComponent(MEDIA_ITEM.filePath) + '&player=phone&audio=' + currentAudioIndex;
+        hls.loadSource(hlsUrl);
+        hls.attachMedia(video);
+
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          if (resumeSec > 5) {
+            showToast('Resuming from ' + formatTime(resumeSec));
+            if (Math.abs(video.currentTime - resumeSec) > 2) {
+              video.currentTime = resumeSec;
+            }
+          }
+          video.play().catch(() => {});
+        });
+
+        hls.on(Hls.Events.ERROR, (event, data) => {
+          if (data.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR || data.details === 'bufferStalledError') {
+            console.warn('[Phone HLS] Buffer stall detected, auto-nudging playback past timing gap');
+            if (video && !video.paused && video.duration > 0 && video.currentTime < video.duration - 1) {
+              video.currentTime += 0.2;
+            }
+            return;
+          }
+          if (data.fatal) {
+            console.warn('[Phone HLS Error]', data);
+            switch (data.type) {
+              case Hls.ErrorTypes.NETWORK_ERROR:
+                hls.startLoad();
+                break;
+              case Hls.ErrorTypes.MEDIA_ERROR:
+                hls.recoverMediaError();
+                break;
+              default:
+                hls.destroy();
+                break;
+            }
+          }
+        });
+      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        // iOS Safari native HLS
+        video.src = '/hls/playlist.m3u8?file=' + encodeURIComponent(MEDIA_ITEM.filePath) + '&player=phone&audio=' + currentAudioIndex;
+        if (resumeSec > 5) {
+          video.addEventListener('loadedmetadata', () => {
+            video.currentTime = resumeSec;
+            showToast('Resuming from ' + formatTime(resumeSec));
+          }, { once: true });
+        }
+        video.play().catch(() => {});
+      } else {
+        video.src = '/stream?file=' + encodeURIComponent(MEDIA_ITEM.filePath);
+        video.play().catch(() => {});
+      }
+    }
+
+    // Controls start visible then auto-hide after 3 seconds
+    showControls();
+  </script>
+</body>
+</html>

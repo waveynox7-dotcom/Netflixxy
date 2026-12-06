@@ -2045,9 +2045,10 @@ export function renderPlayerHtml(mediaItem, initialProgress = 0, details = {}, n
       currentSubtitleIndex = index;
       closeSubMenu();
 
-      // Remember series subtitle preference if this is a series
-      if (MEDIA_ITEM.seriesId || MEDIA_ITEM.seriesTitle) {
-        const sKey = 'netflixxy_series_sub_' + (MEDIA_ITEM.seriesId || MEDIA_ITEM.seriesTitle);
+      // Remember subtitle preference for this show or movie
+      const subPrefKey = MEDIA_ITEM.seriesId || MEDIA_ITEM.seriesTitle || MEDIA_ITEM.id || MEDIA_ITEM.filePath || MEDIA_ITEM.title;
+      if (subPrefKey) {
+        const sKey = 'netflixxy_sub_' + subPrefKey;
         try {
           if (index === -1) {
             localStorage.setItem(sKey, JSON.stringify({ off: true }));
@@ -2057,7 +2058,8 @@ export function renderPlayerHtml(mediaItem, initialProgress = 0, details = {}, n
               localStorage.setItem(sKey, JSON.stringify({
                 off: false,
                 language: (chosen.language || '').toLowerCase().trim(),
-                label: (chosen.label || '').trim()
+                label: (chosen.label || '').trim(),
+                isForced: Boolean(chosen.isForced || /forced/i.test(chosen.label || ''))
               }));
             }
           }
@@ -2099,28 +2101,33 @@ export function renderPlayerHtml(mediaItem, initialProgress = 0, details = {}, n
       });
     };
 
-    // Auto-apply remembered series subtitle preference if available; otherwise disabled (Off)
-    if (MEDIA_ITEM.seriesId || MEDIA_ITEM.seriesTitle) {
+    // Auto-apply remembered subtitle preference if available; otherwise disabled (Off)
+    const initSubPrefKey = MEDIA_ITEM.seriesId || MEDIA_ITEM.seriesTitle || MEDIA_ITEM.id || MEDIA_ITEM.filePath || MEDIA_ITEM.title;
+    if (initSubPrefKey) {
       try {
-        const sKey = 'netflixxy_series_sub_' + (MEDIA_ITEM.seriesId || MEDIA_ITEM.seriesTitle);
-        const raw = localStorage.getItem(sKey);
+        const raw = localStorage.getItem('netflixxy_sub_' + initSubPrefKey) || localStorage.getItem('netflixxy_series_sub_' + initSubPrefKey);
         if (raw) {
           const pref = JSON.parse(raw);
           if (pref && !pref.off && (pref.language || pref.label)) {
             const tracks = MEDIA_ITEM.subtitleTracks || [];
-            const idx = tracks.findIndex(t => {
+            const prefForced = Boolean(pref.isForced || /forced/i.test(pref.label || ''));
+            let bestIdx = -1;
+            let bestScore = 0;
+            tracks.forEach((t, i) => {
+              const tForced = Boolean(t.isForced || /forced/i.test(t.label || ''));
+              if (tForced !== prefForced) return;
               const subLang = (t.language || '').toLowerCase().trim();
               const prefLang = (pref.language || '').toLowerCase().trim();
-              if (subLang && prefLang && subLang !== 'und' && prefLang !== 'und') {
-                if (subLang === prefLang || subLang.slice(0, 2) === prefLang.slice(0, 2)) return true;
-              }
               const subLabel = (t.label || '').toLowerCase().trim();
               const prefLabel = (pref.label || '').toLowerCase().trim();
-              if (subLabel && prefLabel && (subLabel === prefLabel || subLabel.includes(prefLabel) || prefLabel.includes(subLabel))) return true;
-              return false;
+              let score = 0;
+              if (subLabel && prefLabel && subLabel === prefLabel) score = 700;
+              else if (subLang && prefLang && subLang !== 'und' && prefLang !== 'und' && (subLang === prefLang || subLang.slice(0, 2) === prefLang.slice(0, 2))) score = 400;
+              else if (subLabel && prefLabel && (subLabel.includes(prefLabel) || prefLabel.includes(subLabel))) score = 300;
+              if (score > bestScore) { bestScore = score; bestIdx = i; }
             });
-            if (idx >= 0) {
-              selectSubTrack(idx);
+            if (bestIdx >= 0) {
+              selectSubTrack(bestIdx);
             }
           }
         }

@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect, useCallback } from 'react';
+import React, { useRef, useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Play,
   Pause,
@@ -8,6 +8,7 @@ import {
   FastForward,
   SkipForward,
   Captions,
+  FilePlus,
   ListVideo,
   X,
   Check,
@@ -25,7 +26,13 @@ import { VolumeIcon } from './VolumeIcon';
 import { CenterPopup, CenterPopupRef } from './CenterPopup';
 import { useMediaPlayer, formatMediaTime, formatSkipDelta } from '../hooks/useMediaPlayer';
 import { MediaItem, SeriesItem, EpisodeItem, WatchProgress } from '../types/media';
-import { getSeriesSubtitlePref, saveSeriesSubtitlePref, matchesSubtitlePreference } from '../utils/subtitles';
+import {
+  findBestMatchingSubtitleTrack,
+  loadMediaSubtitlePref,
+  persistMediaSubtitlePref,
+  loadCustomSubPaths,
+  persistCustomSubPaths
+} from '../utils/subtitles';
 
 interface MemoizedEpisodeListProps {
   episodes: EpisodeItem[];
@@ -176,8 +183,46 @@ export interface SubtitleTrackInfo {
   codec?: string;
   language?: string;
   title?: string;
+  path?: string;
+  isForced?: boolean;
+  isCustom?: boolean;
   label: string;
   url: string;
+}
+
+function buildCustomSubTrack(subPath: string, videoPath: string): SubtitleTrackInfo {
+  const fileName = subPath.split(/[\\/]/).pop() || 'Custom Subtitle';
+  const ext = fileName.includes('.') ? (fileName.split('.').pop() || 'SRT').toUpperCase() : 'SRT';
+  const baseName = fileName.replace(/\.[^.]+$/, '') || fileName;
+  return {
+    id: `custom_${subPath}`,
+    type: 'external',
+    path: subPath,
+    codec: ext,
+    title: fileName,
+    label: baseName,
+    isCustom: true,
+    url: `http://127.0.0.1:39281/sub?file=${encodeURIComponent(subPath)}&video=${encodeURIComponent(videoPath)}`
+  };
+}
+
+function loadSavedCustomSubTracks(videoPath: string): SubtitleTrackInfo[] {
+  if (!videoPath) return [];
+  try {
+    const raw = localStorage.getItem(`custom_subs_${videoPath}`);
+    if (!raw) return [];
+    const paths = JSON.parse(raw);
+    if (!Array.isArray(paths)) return [];
+    return paths.filter((p) => typeof p === 'string' && p.trim().length > 0).map((p) => buildCustomSubTrack(p, videoPath));
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomSubTracks(videoPath: string, tracks: SubtitleTrackInfo[]): void {
+  if (!videoPath) return;
+  const paths = tracks.map((t) => t.path).filter((p): p is string => Boolean(p));
+  persistCustomSubPaths(videoPath, paths);
 }
 
 export interface SubtitleCue {
@@ -312,7 +357,8 @@ export const Player: React.FC<PlayerProps> = ({
   isSettingsOpen = false
 }) => {
   const currentFilePath = episode ? episode.filePath : (item as any).filePath;
-  const isSeries = item.type === 'series';
+  const isSeries = item.type === 'series' || Boolean((item as any).seasons);
+  const mediaPrefKey = isSeries ? (item.id || item.title) : (item.id || currentFilePath || item.title);
   const autoPlayedRef = useRef(false);
   const [nextCountdown, setNextCountdown] = useState<number | null>(null);
 
@@ -621,28 +667,6 @@ export const Player: React.FC<PlayerProps> = ({
     };
   }, [onUpdateProgress]);
 
-  const handleSelectSubtitle = useCallback((subId: string) => {
-    setSelectedSubId(subId);
-    if (isSeries) {
-      const seriesId = item.id || item.title;
-      if (seriesId) {
-        if (subId === 'off') {
-          saveSeriesSubtitlePref(seriesId, { off: true });
-        } else {
-          const chosen = mediaDetails?.subtitleTracks?.find((t: any) => t.id === subId);
-          if (chosen) {
-            saveSeriesSubtitlePref(seriesId, {
-              off: false,
-              language: (chosen.language || '').toLowerCase().trim(),
-              label: (chosen.label || '').trim(),
-              title: (chosen.title || '').trim()
-            });
-          }
-        }
-      }
-    }
-  }, [isSeries, item, mediaDetails]);
-
   const updateSubDelay = useCallback((newDelay: number) => {
     const rounded = Math.round(newDelay * 10) / 10;
     setSubDelay(rounded);
@@ -787,8 +811,138 @@ export const Player: React.FC<PlayerProps> = ({
 
   // Subtitle custom state
   const [selectedSubId, setSelectedSubId] = useState<string>('off');
+  const [customSubTracks, setCustomSubTracks] = useState<SubtitleTrackInfo[]>(() =>
+    loadSavedCustomSubTracks(currentFilePath)
+  );
+  const subFileInputRef = useRef<HTMLInputElement>(null);
   const [subFontSize, setSubFontSize] = useState<number>(22);
   const [subColor, setSubColor] = useState<string>('#ffffff');
+
+  const allSubtitleTracks = useMemo(() => {
+    const base = mediaDetails?.subtitleTracks || [];
+    const seen = new Set(base.map((t) => (t.path ? t.path.toLowerCase() : t.id)));
+    const extras = customSubTracks.filter((t) => !seen.has(t.path ? t.path.toLowerCase() : t.id));
+    return [...base, ...extras];
+  }, [mediaDetails?.subtitleTracks, customSubTracks]);
+
+  useEffect(() => {
+    setCustomSubTracks(loadSavedCustomSubTracks(currentFilePath));
+  }, [currentFilePath]);
+
+  const handleSelectSubtitle = useCallback((subId: string) => {
+    setSelectedSubId(subId);
+    if (mediaPrefKey) {
+      if (subId === 'off') {
+        persistMediaSubtitlePref(mediaPrefKey, { off: true });
+      } else {
+        const chosen = allSubtitleTracks.find((t: any) => t.id === subId);
+        if (chosen) {
+          persistMediaSubtitlePref(mediaPrefKey, {
+            off: false,
+            trackId: chosen.id,
+            language: (chosen.language || '').toLowerCase().trim(),
+            label: (chosen.label || '').trim(),
+            title: (chosen.title || '').trim(),
+            isForced: Boolean(chosen.isForced || /forced/i.test(chosen.label || '') || /forced/i.test(chosen.title || '')),
+            isCustom: Boolean(chosen.isCustom),
+            customPath: chosen.path || null
+          });
+        }
+      }
+    }
+  }, [mediaPrefKey, allSubtitleTracks]);
+
+  const addCustomSubPath = useCallback((subPath: string) => {
+    if (!subPath || !currentFilePath) return;
+    const existingDetected = (mediaDetails?.subtitleTracks || []).find(
+      (t) => t.path && t.path.toLowerCase() === subPath.toLowerCase()
+    );
+    if (existingDetected) {
+      handleSelectSubtitle(existingDetected.id);
+      return;
+    }
+
+    const newTrack = buildCustomSubTrack(subPath, currentFilePath);
+    setCustomSubTracks((prev) => {
+      const exists = prev.some((t) => t.path?.toLowerCase() === subPath.toLowerCase());
+      const next = exists ? prev : [...prev, newTrack];
+      saveCustomSubTracks(currentFilePath, next);
+      return next;
+    });
+    setSelectedSubId(newTrack.id);
+    if (mediaPrefKey) {
+      persistMediaSubtitlePref(mediaPrefKey, {
+        off: false,
+        trackId: newTrack.id,
+        language: '',
+        label: newTrack.label,
+        title: newTrack.title,
+        isForced: false,
+        isCustom: true,
+        customPath: subPath
+      });
+    }
+  }, [currentFilePath, mediaPrefKey, mediaDetails?.subtitleTracks, handleSelectSubtitle]);
+
+  const handleRemoveCustomSub = useCallback((e: React.MouseEvent, subId: string) => {
+    e.stopPropagation();
+    setCustomSubTracks((prev) => {
+      const next = prev.filter((t) => t.id !== subId);
+      saveCustomSubTracks(currentFilePath, next);
+      return next;
+    });
+    if (selectedSubId === subId) {
+      handleSelectSubtitle('off');
+    }
+  }, [currentFilePath, selectedSubId, handleSelectSubtitle]);
+
+  const handleAddSubtitleFile = useCallback(async () => {
+    try {
+      if ((window as any).electronAPI?.openSubtitleFile) {
+        const res = await (window as any).electronAPI.openSubtitleFile();
+        if (res && !res.canceled && res.filePath) {
+          addCustomSubPath(res.filePath);
+        }
+        return;
+      }
+    } catch (err) {
+      console.warn('[Player] Native subtitle dialog failed, falling back to file input', err);
+    }
+    subFileInputRef.current?.click();
+  }, [addCustomSubPath]);
+
+  const handleSubtitleInputChange = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const filePath = (file as any).path;
+    if (filePath) {
+      addCustomSubPath(filePath);
+      return;
+    }
+    // Browser-only fallback using Blob URL
+    try {
+      const text = await file.text();
+      const ext = (file.name.split('.').pop() || 'srt').toLowerCase();
+      const vttText = ext === 'vtt'
+        ? text
+        : 'WEBVTT\n\n' + text.replace(/^\uFEFF/, '').replace(/\r\n|\r/g, '\n').replace(/(\d{1,2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
+      const blobUrl = URL.createObjectURL(new Blob([vttText], { type: 'text/vtt' }));
+      const track: SubtitleTrackInfo = {
+        id: `custom_blob_${Date.now()}_${file.name}`,
+        type: 'external',
+        codec: ext.toUpperCase(),
+        title: file.name,
+        label: file.name.replace(/\.[^.]+$/, '') || file.name,
+        isCustom: true,
+        url: blobUrl
+      };
+      setCustomSubTracks((prev) => [...prev, track]);
+      setSelectedSubId(track.id);
+    } catch (err) {
+      console.warn('[Player] Failed to read subtitle file', err);
+    }
+  }, [addCustomSubPath]);
 
   // Quality & Playback options
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1.0);
@@ -805,6 +959,91 @@ export const Player: React.FC<PlayerProps> = ({
   const currentResolution = episode?.resolution || (item as any).resolution || '1080P';
 
   const [videoError, setVideoError] = useState<string | null>(null);
+  const streamSessionRef = useRef<number>(0);
+
+  const applyNativeAudioTrack = useCallback((video: HTMLVideoElement, audioIdx: number): boolean => {
+    const tracks = (video as any)?.audioTracks;
+    if (!tracks || tracks.length <= audioIdx) return false;
+    for (let i = 0; i < tracks.length; i++) {
+      tracks[i].enabled = i === audioIdx;
+    }
+    return true;
+  }, []);
+
+  const startHlsPlayback = useCallback((
+    video: HTMLVideoElement,
+    filePath: string,
+    audioIdx: number,
+    resumePos: number,
+    isCancelled: () => boolean
+  ) => {
+    if (hlsRef.current) {
+      hlsRef.current.destroy();
+      hlsRef.current = null;
+    }
+    if (Hls.isSupported()) {
+      if (video.src) {
+        video.removeAttribute('src');
+        video.load();
+      }
+      const hls = new Hls({
+        enableWorker: true,
+        lowLatencyMode: false,
+        backBufferLength: 30,
+        maxBufferLength: 60,
+        maxMaxBufferLength: 120,
+        maxBufferSize: 120 * 1000 * 1000,
+        maxBufferHole: 1.0,
+        maxFragLookUpTolerance: 0.5,
+        highBufferWatchdogPeriod: 2,
+        nudgeMaxRetry: 8,
+        nudgeOffset: 0.2,
+        startPosition: resumePos > 0 ? resumePos : 0
+      });
+      hlsRef.current = hls;
+
+      const hlsUrl = (window as any).electronAPI.getHlsUrl(filePath, audioIdx, 'main');
+      hls.loadSource(hlsUrl);
+      hls.attachMedia(video);
+
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (isCancelled()) return;
+        video.play().catch(() => {});
+      });
+
+      hls.once(Hls.Events.FRAG_BUFFERED, () => {
+        if (isCancelled()) return;
+        video.play().catch(() => {});
+      });
+
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (data.fatal) {
+          console.warn('[HLS Error]', data);
+          switch (data.type) {
+            case Hls.ErrorTypes.NETWORK_ERROR:
+              hls.startLoad();
+              break;
+            case Hls.ErrorTypes.MEDIA_ERROR:
+              hls.recoverMediaError();
+              break;
+            default:
+              hls.destroy();
+              break;
+          }
+        }
+      });
+    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+      video.src = (window as any).electronAPI.getHlsUrl(filePath, audioIdx, 'main');
+      if (resumePos > 0) video.currentTime = resumePos;
+      video.play().catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    if (episode) {
+      setDrawerSeason(episode.season);
+    }
+  }, [episode]);
 
   // Stream initialization: Direct Range 206 for native formats, HLS with hls.js for MKV/HEVC/AC3/DTS
   useEffect(() => {
@@ -814,32 +1053,46 @@ export const Player: React.FC<PlayerProps> = ({
     (window as any).electronAPI?.notifyPlaybackStatus?.('loading');
 
     let destroyed = false;
+    const sessionId = ++streamSessionRef.current;
+    const isCancelled = () => destroyed || streamSessionRef.current !== sessionId;
     const resume = progress && progress.currentTime > 5 && !progress.completed ? progress.currentTime : 0;
 
-    (window as any).electronAPI
-      ?.getMediaInfo(currentFilePath)
-      .then((details: any) => {
-        if (destroyed || !details) return;
+    Promise.all([
+      (window as any).electronAPI?.getMediaInfo(currentFilePath),
+      loadMediaSubtitlePref(mediaPrefKey),
+      loadCustomSubPaths(currentFilePath)
+    ])
+      .then(([details, savedPref, savedCustomPaths]: [any, any, string[]]) => {
+        if (isCancelled() || !details) return;
         setMediaDetails(details);
         if (details.duration > 0) {
           setDuration(details.duration);
         }
+        const audioCount = details.audioTracks?.length || 1;
+        const effectiveAudioIdx = selectedAudioIndexRef.current < audioCount ? selectedAudioIndexRef.current : 0;
+        if (effectiveAudioIdx !== selectedAudioIndexRef.current) {
+          selectedAudioIndexRef.current = effectiveAudioIdx;
+          setSelectedAudioIndex(effectiveAudioIdx);
+        }
+        const loadedCustomTracks = (savedCustomPaths || []).map((p) => buildCustomSubTrack(p, currentFilePath));
+        setCustomSubTracks(loadedCustomTracks);
+
         // Subtitles: No forced subtitles by default on everything.
-        // For series: use remembered series subtitle if available; otherwise disabled ('off').
-        // For movies: default to disabled ('off').
+        // Restore remembered subtitle for this show/movie (or custom file) if available; otherwise disabled ('off').
         if (lastLoadedFileRef.current !== currentFilePath) {
           lastLoadedFileRef.current = currentFilePath;
           let defaultSubId = 'off';
 
-          if (isSeries) {
-            const seriesId = item.id || item.title;
-            const pref = getSeriesSubtitlePref(seriesId);
-            if (pref && !pref.off) {
-              const tracks = details.subtitleTracks || [];
-              const matched = tracks.find((t: any) => matchesSubtitlePreference(t, pref));
-              if (matched) {
-                defaultSubId = matched.id;
-              }
+          if (savedPref && !savedPref.off) {
+            const baseTracks = details.subtitleTracks || [];
+            const seen = new Set(baseTracks.map((t: any) => (t.path ? t.path.toLowerCase() : t.id)));
+            const combinedTracks = [
+              ...baseTracks,
+              ...loadedCustomTracks.filter((t) => !seen.has(t.path ? t.path.toLowerCase() : t.id))
+            ];
+            const matched = findBestMatchingSubtitleTrack(combinedTracks, savedPref);
+            if (matched && matched.id) {
+              defaultSubId = matched.id;
             }
           }
 
@@ -853,18 +1106,16 @@ export const Player: React.FC<PlayerProps> = ({
         const nativeVideoCodecs = ['h264', 'avc', 'avc1', 'vp8', 'vp9', 'av1', 'av01'];
         const nativeAudioCodecs = ['aac', 'mp3', 'opus', 'vorbis', 'flac', 'wav', 'pcm_s16le', 'pcm_s24le', ''];
 
-        const isDirectNative =
+        const isDirectFile =
           (nativeContainers.includes(ext) || (ext === '.mkv' && ['av1', 'av01', 'vp9', 'vp8'].includes(vCodec))) &&
           nativeVideoCodecs.includes(vCodec) &&
-          nativeAudioCodecs.includes(aCodec) &&
-          (selectedAudioIndex === 0 || !!(video as any)?.audioTracks?.length);
+          nativeAudioCodecs.includes(aCodec);
 
-        if (hlsRef.current) {
-          hlsRef.current.destroy();
-          hlsRef.current = null;
-        }
-
-        if (isDirectNative) {
+        if (isDirectFile) {
+          if (hlsRef.current) {
+            hlsRef.current.destroy();
+            hlsRef.current = null;
+          }
           const directUrl = `http://127.0.0.1:39281/stream?file=${encodeURIComponent(currentFilePath)}`;
           if (video.src !== directUrl) {
             video.src = directUrl;
@@ -873,79 +1124,16 @@ export const Player: React.FC<PlayerProps> = ({
             }
             video.play().catch(() => {});
           } else {
-            if ((video as any).audioTracks && (video as any).audioTracks.length > selectedAudioIndex) {
-              for (let i = 0; i < (video as any).audioTracks.length; i++) {
-                (video as any).audioTracks[i].enabled = (i === selectedAudioIndex);
-              }
-            }
+            applyNativeAudioTrack(video, effectiveAudioIdx);
           }
         } else {
-          // MKV, HEVC, AC3, DTS, or secondary audio: Use HLS with hls.js
-          if (Hls.isSupported()) {
-            if (video.src) {
-              video.removeAttribute('src');
-              video.load();
-            }
-            const hls = new Hls({
-              enableWorker: true,
-              lowLatencyMode: false,
-              backBufferLength: 30,
-              maxBufferLength: 60,
-              maxMaxBufferLength: 120,
-              maxBufferSize: 120 * 1000 * 1000,
-              maxBufferHole: 1.0,
-              maxFragLookUpTolerance: 0.5,
-              highBufferWatchdogPeriod: 2,
-              nudgeMaxRetry: 8,
-              nudgeOffset: 0.2,
-              startPosition: resume > 0 ? resume : 0
-            });
-            hlsRef.current = hls;
-
-            const hlsUrl = (window as any).electronAPI.getHlsUrl(currentFilePath, selectedAudioIndex, 'main');
-            hls.loadSource(hlsUrl);
-            hls.attachMedia(video);
-
-            hls.on(Hls.Events.MANIFEST_PARSED, () => {
-              if (destroyed) return;
-              video.play().catch(() => {});
-            });
-
-            hls.once(Hls.Events.FRAG_BUFFERED, () => {
-              if (destroyed) return;
-              video.play().catch(() => {});
-            });
-
-            hls.on(Hls.Events.ERROR, (_event, data) => {
-              if (data.fatal) {
-                console.warn('[HLS Error]', data);
-                switch (data.type) {
-                  case Hls.ErrorTypes.NETWORK_ERROR:
-                    hls.startLoad();
-                    break;
-                  case Hls.ErrorTypes.MEDIA_ERROR:
-                    hls.recoverMediaError();
-                    break;
-                  default:
-                    hls.destroy();
-                    break;
-                }
-              }
-            });
-          } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-            video.src = (window as any).electronAPI.getHlsUrl(currentFilePath, selectedAudioIndex, 'main');
-            if (resume > 0) video.currentTime = resume;
-            video.play().catch(() => {});
-          }
+          // MKV (H264/HEVC), AC3, DTS: Use HLS with hls.js
+          startHlsPlayback(video, currentFilePath, effectiveAudioIdx, resume, isCancelled);
         }
       })
       .catch((err: any) => {
         console.warn('Could not probe media info:', err);
       });
-
-    if (episode) {
-      setDrawerSeason(episode.season);
-    }
 
     return () => {
       destroyed = true;
@@ -954,22 +1142,26 @@ export const Player: React.FC<PlayerProps> = ({
         hlsRef.current = null;
       }
     };
-  }, [currentFilePath, selectedAudioIndex, episode]);
+  }, [currentFilePath, mediaPrefKey, applyNativeAudioTrack, startHlsPlayback]);
 
   const isDirect =
     (mediaDetails?.isDirectPlayable ?? true) &&
-    (selectedAudioIndex === 0 || !!(videoRef.current as any)?.audioTracks?.length);
+    (selectedAudioIndex === 0 || !hlsRef.current);
 
-  // Handle switching audio tracks dynamically
+  // Switch audio tracks in-place via native audioTracks when available, falling back to HLS at current timestamp only if needed
   const handleAudioChange = (newAudioIdx: number) => {
     if (newAudioIdx === selectedAudioIndex) return;
-    const video = videoRef.current;
-    if (video && (video as any).audioTracks && (video as any).audioTracks.length > newAudioIdx) {
-      for (let i = 0; i < (video as any).audioTracks.length; i++) {
-        (video as any).audioTracks[i].enabled = (i === newAudioIdx);
-      }
-    }
     setSelectedAudioIndex(newAudioIdx);
+    const video = videoRef.current;
+    if (!video || !currentFilePath) return;
+
+    if (!hlsRef.current && applyNativeAudioTrack(video, newAudioIdx)) {
+      return;
+    }
+
+    const sessionId = ++streamSessionRef.current;
+    const livePos = video.currentTime > 0 && isFinite(video.currentTime) ? video.currentTime : 0;
+    startHlsPlayback(video, currentFilePath, newAudioIdx, livePos, () => streamSessionRef.current !== sessionId);
   };
 
   // Apply playback speed
@@ -998,9 +1190,9 @@ export const Player: React.FC<PlayerProps> = ({
     activeCueRef.current = null;
   }, [currentFilePath]);
 
-  // Load and parse cues whenever selectedSubId or mediaDetails changes
+  // Load and parse cues whenever selectedSubId or allSubtitleTracks changes
   useEffect(() => {
-    if (selectedSubId === 'off' || !mediaDetails?.subtitleTracks?.length) {
+    if (selectedSubId === 'off' || !allSubtitleTracks.length) {
       setCues([]);
       setCuesLoaded(true);
       setActiveCue(null);
@@ -1008,7 +1200,7 @@ export const Player: React.FC<PlayerProps> = ({
       return;
     }
 
-    const currentTrack = mediaDetails.subtitleTracks.find((t) => t.id === selectedSubId);
+    const currentTrack = allSubtitleTracks.find((t) => t.id === selectedSubId);
     if (!currentTrack || !currentTrack.url) {
       setCues([]);
       setCuesLoaded(true);
@@ -1051,18 +1243,7 @@ export const Player: React.FC<PlayerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [selectedSubId, mediaDetails]);
-
-  // Keep native track elements hidden so they don't double-render
-  useEffect(() => {
-    if (!videoRef.current) return;
-    const trackEls = videoRef.current.querySelectorAll('track');
-    trackEls.forEach((el) => {
-      if (el.track) {
-        el.track.mode = 'hidden';
-      }
-    });
-  }, [mediaDetails, selectedSubId]);
+  }, [selectedSubId, allSubtitleTracks]);
 
   // Update active cue on timeupdate and seeked events
   useEffect(() => {
@@ -1083,7 +1264,7 @@ export const Player: React.FC<PlayerProps> = ({
 
   // Expose active subtitle information for inspection and testing
   useEffect(() => {
-    const selectedTrack = mediaDetails?.subtitleTracks?.find((t) => t.id === selectedSubId);
+    const selectedTrack = allSubtitleTracks.find((t) => t.id === selectedSubId);
     const pathBasename = (p: string) => p.split(/[\\/]/).pop() || p;
     (window as any).__activeSubtitleCue = activeCue
       ? {
@@ -1101,7 +1282,7 @@ export const Player: React.FC<PlayerProps> = ({
       : null;
     (window as any).__subtitleCues = cues;
     (window as any).__findActiveCue = (t: number) => findActiveCue(cuesRef.current, t, subDelayRef.current);
-  }, [activeCue, cues, currentFilePath, selectedSubId, mediaDetails]);
+  }, [activeCue, cues, currentFilePath, selectedSubId, allSubtitleTracks]);
 
   // When SettingsModal opens on top of player, pause video, disable auto-hide, keep controls visible
   useEffect(() => {
@@ -1431,18 +1612,28 @@ export const Player: React.FC<PlayerProps> = ({
           handlePause();
         }}
         onLoadedMetadata={() => {
-          if (videoRef.current) {
-            const isDirectNow = (mediaDetails?.isDirectPlayable ?? true) && selectedAudioIndex === 0;
+          const video = videoRef.current;
+          if (video) {
+            if (!hlsRef.current && selectedAudioIndexRef.current > 0) {
+              const applied = applyNativeAudioTrack(video, selectedAudioIndexRef.current);
+              if (!applied && currentFilePath) {
+                const sessionId = ++streamSessionRef.current;
+                const livePos = video.currentTime > 0 && isFinite(video.currentTime) ? video.currentTime : 0;
+                startHlsPlayback(video, currentFilePath, selectedAudioIndexRef.current, livePos, () => streamSessionRef.current !== sessionId);
+                return;
+              }
+            }
+            const isDirectNow = (mediaDetails?.isDirectPlayable ?? true) && !hlsRef.current;
             // Preserve real duration from ffprobe for ffmpeg streams
             if (isDirectNow && (!mediaDetails || !mediaDetails.duration || mediaDetails.duration <= 0)) {
-              if (videoRef.current.duration && isFinite(videoRef.current.duration)) {
-                setDuration(videoRef.current.duration);
+              if (video.duration && isFinite(video.duration)) {
+                setDuration(video.duration);
               }
             } else if (mediaDetails?.duration && mediaDetails.duration > 0) {
               setDuration(mediaDetails.duration);
             }
-            videoRef.current.volume = volume;
-            videoRef.current.playbackRate = playbackSpeed;
+            video.volume = volume;
+            video.playbackRate = playbackSpeed;
           }
         }}
         onError={() => {
@@ -1459,17 +1650,7 @@ export const Player: React.FC<PlayerProps> = ({
           backgroundColor: '#000',
           cursor: showControls ? 'default' : 'none'
         }}
-      >
-        {mediaDetails?.subtitleTracks?.map((sub) => (
-          <track
-            key={sub.id}
-            id={sub.id}
-            kind="subtitles"
-            label={sub.label}
-            src={sub.url}
-          />
-        ))}
-      </video>
+      />
 
       {/* Buffering & Seeking Spinner: keeps last frame visible, shows spinner over it, never black screen */}
       {(isBuffering || !mediaDetails) && !videoError && (
@@ -1821,33 +2002,28 @@ export const Player: React.FC<PlayerProps> = ({
       {/* Settings Modal (Edit Quality & Subtitles) */}
       {showSettings && (
         <div
-          className="settings-modal"
+          className="settings-modal liquid-glass-popup"
           style={{
             position: 'absolute',
             bottom: '90px',
             right: '36px',
             width: '380px',
             maxWidth: '92vw',
-            background: 'rgba(20, 20, 20, 0.98)',
-            border: '1px solid #333',
-            borderRadius: '10px',
-            boxShadow: '0 16px 40px rgba(0,0,0,0.95)',
-            backdropFilter: 'blur(16px)',
+            borderRadius: '14px',
             zIndex: 250,
-            overflow: 'hidden',
-            animation: 'modalIn 0.2s ease'
+            overflow: 'hidden'
           }}
           onClick={(e) => e.stopPropagation()}
         >
           {/* Settings Tabs */}
           <div
+            className="liquid-glass-tabs"
             style={{
-              display: 'flex',
-              borderBottom: '1px solid #2a2a2a',
-              background: '#161616'
+              display: 'flex'
             }}
           >
             <button
+              className="liquid-glass-tab"
               onClick={() => setSettingsTab('audio')}
               style={{
                 flex: 1,
@@ -1869,6 +2045,7 @@ export const Player: React.FC<PlayerProps> = ({
               <span>Audio</span>
             </button>
             <button
+              className="liquid-glass-tab"
               onClick={() => setSettingsTab('subtitles')}
               style={{
                 flex: 1,
@@ -1890,6 +2067,7 @@ export const Player: React.FC<PlayerProps> = ({
               <span>Subtitles</span>
             </button>
             <button
+              className="liquid-glass-tab"
               onClick={() => setSettingsTab('quality')}
               style={{
                 flex: 1,
@@ -1927,9 +2105,9 @@ export const Player: React.FC<PlayerProps> = ({
           {/* Settings Content */}
           <div style={{ padding: '20px', maxHeight: '390px', overflowY: 'auto' }}>
             {settingsTab === 'audio' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <div className="liquid-glass-tab-pane" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontSize: '11px', fontWeight: 800, color: '#888', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  <span style={{ fontSize: '11px', fontWeight: 800, color: '#bbb', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                     Select Audio Track
                   </span>
                   <span style={{ fontSize: '11px', color: '#e50914', fontWeight: 700 }}>
@@ -1944,43 +2122,40 @@ export const Player: React.FC<PlayerProps> = ({
                       return (
                         <button
                           key={track.audioIndex}
+                          className={`liquid-glass-card ${isSelected ? 'is-selected' : ''}`}
                           onClick={() => handleAudioChange(track.audioIndex)}
                           style={{
                             padding: '12px 14px',
-                            borderRadius: '6px',
-                            border: isSelected ? '1px solid #e50914' : '1px solid #333',
-                            background: isSelected ? 'rgba(229, 9, 20, 0.2)' : '#222',
-                            color: isSelected ? '#fff' : '#aaa',
+                            borderRadius: '8px',
+                            color: isSelected ? '#fff' : '#ccc',
                             textAlign: 'left',
                             cursor: 'pointer',
                             display: 'flex',
                             alignItems: 'center',
-                            justifyContent: 'space-between',
-                            transition: 'all 0.15s ease'
+                            justifyContent: 'space-between'
                           }}
                         >
                           <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
-                            <Volume2 size={18} color={isSelected ? '#e50914' : '#666'} />
+                            <Volume2 size={18} color={isSelected ? '#e50914' : '#888'} />
                             <div style={{ minWidth: 0 }}>
                               <div style={{ fontSize: '14px', fontWeight: 700, color: '#fff' }}>
                                 {track.label}
                               </div>
-                              <div style={{ fontSize: '11px', color: '#888', marginTop: '2px' }}>
+                              <div style={{ fontSize: '11px', color: '#a0a0a6', marginTop: '2px' }}>
                                 {track.codec.toUpperCase()} • {track.channels} Channels ({track.layout || 'Stereo'})
                               </div>
                             </div>
                           </div>
-                          {isSelected && <Check size={18} color="#e50914" />}
+                          {isSelected && <Check className="liquid-check-pop" size={18} color="#e50914" />}
                         </button>
                       );
                     })
                   ) : (
                     <button
+                      className="liquid-glass-card is-selected"
                       style={{
                         padding: '12px 14px',
-                        borderRadius: '6px',
-                        border: '1px solid #e50914',
-                        background: 'rgba(229, 9, 20, 0.2)',
+                        borderRadius: '8px',
                         color: '#fff',
                         textAlign: 'left',
                         cursor: 'default',
@@ -1995,12 +2170,12 @@ export const Player: React.FC<PlayerProps> = ({
                           <div style={{ fontSize: '14px', fontWeight: 700, color: '#fff' }}>
                             Default Audio Track
                           </div>
-                          <div style={{ fontSize: '11px', color: '#888' }}>
+                          <div style={{ fontSize: '11px', color: '#a0a0a6' }}>
                             {mediaDetails?.aCodec?.toUpperCase() || 'Stereo'}
                           </div>
                         </div>
                       </div>
-                      <Check size={18} color="#e50914" />
+                      <Check className="liquid-check-pop" size={18} color="#e50914" />
                     </button>
                   )}
                 </div>
@@ -2008,82 +2183,120 @@ export const Player: React.FC<PlayerProps> = ({
             )}
 
             {settingsTab === 'subtitles' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+              <div className="liquid-glass-tab-pane" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+                <input
+                  ref={subFileInputRef}
+                  type="file"
+                  accept=".srt,.vtt,.ass,.ssa,.sub"
+                  onChange={handleSubtitleInputChange}
+                  style={{ display: 'none' }}
+                />
+
                 {/* Subtitle Track Selection */}
                 <div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                    <span style={{ fontSize: '11px', fontWeight: 800, color: '#888', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                    <span style={{ fontSize: '11px', fontWeight: 800, color: '#bbb', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                       Select Subtitle Track
                     </span>
                     <span style={{ fontSize: '11px', color: '#e50914', fontWeight: 700 }}>
-                      {mediaDetails?.subtitleTracks?.length || 0} Detected
+                      {allSubtitleTracks.length} Detected
                     </span>
                   </div>
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                     <button
+                      className={`liquid-glass-card ${selectedSubId === 'off' ? 'is-selected' : ''}`}
                       onClick={() => handleSelectSubtitle('off')}
                       style={{
                         padding: '10px 14px',
-                        borderRadius: '6px',
-                        border: selectedSubId === 'off' ? '1px solid #e50914' : '1px solid #333',
-                        background: selectedSubId === 'off' ? 'rgba(229, 9, 20, 0.2)' : '#222',
-                        color: selectedSubId === 'off' ? '#fff' : '#aaa',
+                        borderRadius: '8px',
+                        color: selectedSubId === 'off' ? '#fff' : '#ccc',
                         fontSize: '13px',
                         fontWeight: 600,
                         textAlign: 'left',
                         cursor: 'pointer',
                         display: 'flex',
                         alignItems: 'center',
-                        justifyContent: 'space-between',
-                        transition: 'all 0.15s ease'
+                        justifyContent: 'space-between'
                       }}
                     >
                       <span style={{ fontWeight: 700 }}>Off</span>
-                      {selectedSubId === 'off' && <Check size={16} color="#e50914" />}
+                      {selectedSubId === 'off' && <Check className="liquid-check-pop" size={16} color="#e50914" />}
                     </button>
 
-                    {mediaDetails?.subtitleTracks && mediaDetails.subtitleTracks.length > 0 ? (
-                      mediaDetails.subtitleTracks.map((sub) => {
+                    {allSubtitleTracks.length > 0 ? (
+                      allSubtitleTracks.map((sub) => {
                         const isSelected = selectedSubId === sub.id;
                         return (
-                          <button
+                          <div
                             key={sub.id}
-                            onClick={() => handleSelectSubtitle(sub.id)}
+                            className={`liquid-glass-card ${isSelected ? 'is-selected' : ''}`}
                             style={{
-                              padding: '10px 14px',
-                              borderRadius: '6px',
-                              border: isSelected ? '1px solid #e50914' : '1px solid #333',
-                              background: isSelected ? 'rgba(229, 9, 20, 0.2)' : '#222',
-                              color: isSelected ? '#fff' : '#aaa',
-                              fontSize: '13px',
-                              fontWeight: 600,
-                              textAlign: 'left',
-                              cursor: 'pointer',
+                              borderRadius: '8px',
                               display: 'flex',
                               alignItems: 'center',
-                              justifyContent: 'space-between',
-                              transition: 'all 0.15s ease'
+                              overflow: 'hidden'
                             }}
                           >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
-                              <Captions size={16} color={isSelected ? '#e50914' : '#666'} />
-                              <div style={{ minWidth: 0 }}>
-                                <div style={{ color: '#fff', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{sub.label}</span>
-                                  {(sub.isForced || /forced/i.test(sub.label) || /forced/i.test(sub.title || '')) && (
-                                    <span style={{ fontSize: '10px', background: 'rgba(229, 9, 20, 0.25)', color: '#ff4d4d', border: '1px solid rgba(229, 9, 20, 0.4)', borderRadius: '3px', padding: '1px 5px', fontWeight: 700, flexShrink: 0 }}>
-                                      FORCED
-                                    </span>
-                                  )}
-                                </div>
-                                <div style={{ fontSize: '10px', color: '#888' }}>
-                                  {sub.type === 'embedded' ? `Embedded (${sub.codec?.toUpperCase() || 'SRT'})` : 'External File'}
+                            <button
+                              onClick={() => handleSelectSubtitle(sub.id)}
+                              style={{
+                                flex: 1,
+                                minWidth: 0,
+                                padding: '10px 14px',
+                                border: 'none',
+                                background: 'transparent',
+                                color: isSelected ? '#fff' : '#ccc',
+                                fontSize: '13px',
+                                fontWeight: 600,
+                                textAlign: 'left',
+                                cursor: 'pointer',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: '8px'
+                              }}
+                            >
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                                <Captions size={16} color={isSelected ? '#e50914' : '#888'} style={{ flexShrink: 0 }} />
+                                <div style={{ minWidth: 0 }}>
+                                  <div style={{ color: '#fff', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {sub.label}
+                                  </div>
+                                  <div style={{ fontSize: '10px', color: '#a0a0a6' }}>
+                                    {sub.type === 'embedded'
+                                      ? `Embedded (${sub.codec?.toUpperCase() || 'SRT'})`
+                                      : sub.isCustom
+                                        ? `Added File (${sub.codec?.toUpperCase() || 'SUB'})`
+                                        : 'External File'}
+                                  </div>
                                 </div>
                               </div>
-                            </div>
-                            {isSelected && <Check size={16} color="#e50914" />}
-                          </button>
+                              {isSelected && <Check className="liquid-check-pop" size={16} color="#e50914" style={{ flexShrink: 0 }} />}
+                            </button>
+                            {sub.isCustom && (
+                              <button
+                                onClick={(e) => handleRemoveCustomSub(e, sub.id)}
+                                title="Remove added subtitle"
+                                style={{
+                                  padding: '10px 10px',
+                                  border: 'none',
+                                  borderLeft: '1px solid rgba(255,255,255,0.08)',
+                                  background: 'transparent',
+                                  color: '#888',
+                                  cursor: 'pointer',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  alignSelf: 'stretch'
+                                }}
+                                onMouseEnter={(e) => (e.currentTarget.style.color = '#ff4d4d')}
+                                onMouseLeave={(e) => (e.currentTarget.style.color = '#888')}
+                              >
+                                <X size={14} />
+                              </button>
+                            )}
+                          </div>
                         );
                       })
                     ) : (
@@ -2091,6 +2304,37 @@ export const Player: React.FC<PlayerProps> = ({
                         No embedded or external subtitle tracks found in this file.
                       </div>
                     )}
+
+                    <button
+                      onClick={handleAddSubtitleFile}
+                      style={{
+                        marginTop: '4px',
+                        padding: '10px 14px',
+                        borderRadius: '6px',
+                        border: '1px dashed rgba(255, 255, 255, 0.25)',
+                        background: 'rgba(255, 255, 255, 0.04)',
+                        color: '#e5e5e5',
+                        fontSize: '13px',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '8px',
+                        transition: 'all 0.15s ease'
+                      }}
+                      onMouseEnter={(e) => {
+                        e.currentTarget.style.borderColor = '#e50914';
+                        e.currentTarget.style.background = 'rgba(229, 9, 20, 0.12)';
+                      }}
+                      onMouseLeave={(e) => {
+                        e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.25)';
+                        e.currentTarget.style.background = 'rgba(255, 255, 255, 0.04)';
+                      }}
+                    >
+                      <FilePlus size={15} color="#e50914" />
+                      <span>Add Subtitle File (.srt, .vtt, .ass)</span>
+                    </button>
                   </div>
                 </div>
 
@@ -2108,13 +2352,12 @@ export const Player: React.FC<PlayerProps> = ({
                     ].map((item) => (
                       <button
                         key={item.size}
+                        className={`liquid-glass-chip ${subFontSize === item.size ? 'is-selected' : ''}`}
                         onClick={() => setSubFontSize(item.size)}
                         style={{
                           padding: '8px 0',
-                          borderRadius: '4px',
-                          border: subFontSize === item.size ? '1px solid #e50914' : '1px solid #333',
-                          background: subFontSize === item.size ? 'rgba(229, 9, 20, 0.2)' : '#222',
-                          color: subFontSize === item.size ? '#fff' : '#aaa',
+                          borderRadius: '6px',
+                          color: subFontSize === item.size ? '#fff' : '#bbb',
                           fontSize: '12px',
                           fontWeight: subFontSize === item.size ? 700 : 500,
                           cursor: 'pointer'
@@ -2139,12 +2382,11 @@ export const Player: React.FC<PlayerProps> = ({
                     ].map((item) => (
                       <button
                         key={item.color}
+                        className={`liquid-glass-chip ${subColor === item.color ? 'is-selected' : ''}`}
                         onClick={() => setSubColor(item.color)}
                         style={{
                           padding: '8px 0',
-                          borderRadius: '4px',
-                          border: subColor === item.color ? '1px solid #e50914' : '1px solid #333',
-                          background: subColor === item.color ? 'rgba(229, 9, 20, 0.2)' : '#222',
+                          borderRadius: '6px',
                           color: item.color,
                           fontSize: '12px',
                           fontWeight: 700,
@@ -2169,12 +2411,11 @@ export const Player: React.FC<PlayerProps> = ({
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px', marginTop: '8px' }}>
                     <button
+                      className="liquid-glass-chip"
                       onClick={() => updateSubDelay(subDelay - 0.1)}
                       style={{
                         padding: '8px 0',
-                        borderRadius: '4px',
-                        border: '1px solid #333',
-                        background: '#222',
+                        borderRadius: '6px',
                         color: '#fff',
                         fontSize: '12px',
                         fontWeight: 700,
@@ -2185,13 +2426,12 @@ export const Player: React.FC<PlayerProps> = ({
                       - 0.1s
                     </button>
                     <button
+                      className="liquid-glass-chip"
                       onClick={() => updateSubDelay(0)}
                       style={{
                         padding: '8px 0',
-                        borderRadius: '4px',
-                        border: '1px solid #333',
-                        background: '#222',
-                        color: '#aaa',
+                        borderRadius: '6px',
+                        color: '#ccc',
                         fontSize: '12px',
                         fontWeight: 600,
                         cursor: 'pointer'
@@ -2201,12 +2441,11 @@ export const Player: React.FC<PlayerProps> = ({
                       Reset
                     </button>
                     <button
+                      className="liquid-glass-chip"
                       onClick={() => updateSubDelay(subDelay + 0.1)}
                       style={{
                         padding: '8px 0',
-                        borderRadius: '4px',
-                        border: '1px solid #333',
-                        background: '#222',
+                        borderRadius: '6px',
                         color: '#fff',
                         fontSize: '12px',
                         fontWeight: 700,
@@ -2222,19 +2461,18 @@ export const Player: React.FC<PlayerProps> = ({
             )}
 
             {settingsTab === 'quality' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+              <div className="liquid-glass-tab-pane" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
                 {/* Video Quality Info */}
                 <div>
-                  <span style={{ fontSize: '11px', fontWeight: 700, color: '#888', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  <span style={{ fontSize: '11px', fontWeight: 700, color: '#bbb', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                     Video Quality & Codec
                   </span>
                   <div
+                    className="liquid-glass-card"
                     style={{
                       marginTop: '8px',
                       padding: '10px 14px',
-                      background: '#222',
-                      borderRadius: '6px',
-                      border: '1px solid #333',
+                      borderRadius: '8px',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between'
@@ -2244,7 +2482,7 @@ export const Player: React.FC<PlayerProps> = ({
                       <div style={{ fontSize: '14px', fontWeight: 600, color: '#fff' }}>
                         {currentResolution} • {mediaDetails?.vCodec?.toUpperCase() || 'H.264'}
                       </div>
-                      <div style={{ fontSize: '11px', color: '#888' }}>
+                      <div style={{ fontSize: '11px', color: '#a0a0a6' }}>
                         {isDirect ? 'Direct Playback (Source)' : 'FFmpeg Stream Remux'}
                       </div>
                     </div>
@@ -2255,7 +2493,7 @@ export const Player: React.FC<PlayerProps> = ({
                         fontSize: '10px',
                         fontWeight: 800,
                         padding: '2px 6px',
-                        borderRadius: '3px'
+                        borderRadius: '4px'
                       }}
                     >
                       {isDirect ? 'DIRECT' : 'TRANSCODE'}
@@ -2265,20 +2503,19 @@ export const Player: React.FC<PlayerProps> = ({
 
                 {/* Playback Speed */}
                 <div>
-                  <span style={{ fontSize: '11px', fontWeight: 700, color: '#888', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  <span style={{ fontSize: '11px', fontWeight: 700, color: '#bbb', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                     Playback Speed
                   </span>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px', marginTop: '8px' }}>
                     {[0.5, 0.75, 1.0, 1.25, 1.5, 2.0].map((rate) => (
                       <button
                         key={rate}
+                        className={`liquid-glass-chip ${playbackSpeed === rate ? 'is-selected' : ''}`}
                         onClick={() => setPlaybackSpeed(rate)}
                         style={{
                           padding: '8px 0',
-                          borderRadius: '4px',
-                          border: playbackSpeed === rate ? '1px solid #e50914' : '1px solid #333',
-                          background: playbackSpeed === rate ? 'rgba(229, 9, 20, 0.2)' : '#222',
-                          color: playbackSpeed === rate ? '#fff' : '#aaa',
+                          borderRadius: '6px',
+                          color: playbackSpeed === rate ? '#fff' : '#bbb',
                           fontSize: '13px',
                           fontWeight: playbackSpeed === rate ? 700 : 500,
                           cursor: 'pointer'
@@ -2292,7 +2529,7 @@ export const Player: React.FC<PlayerProps> = ({
 
                 {/* Aspect Ratio / Fit */}
                 <div>
-                  <span style={{ fontSize: '11px', fontWeight: 700, color: '#888', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  <span style={{ fontSize: '11px', fontWeight: 700, color: '#bbb', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                     Aspect Ratio
                   </span>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px', marginTop: '8px' }}>
@@ -2303,13 +2540,12 @@ export const Player: React.FC<PlayerProps> = ({
                     ].map((mode) => (
                       <button
                         key={mode.key}
+                        className={`liquid-glass-chip ${aspectRatio === mode.key ? 'is-selected' : ''}`}
                         onClick={() => setAspectRatio(mode.key as any)}
                         style={{
                           padding: '8px 0',
-                          borderRadius: '4px',
-                          border: aspectRatio === mode.key ? '1px solid #e50914' : '1px solid #333',
-                          background: aspectRatio === mode.key ? 'rgba(229, 9, 20, 0.2)' : '#222',
-                          color: aspectRatio === mode.key ? '#fff' : '#aaa',
+                          borderRadius: '6px',
+                          color: aspectRatio === mode.key ? '#fff' : '#bbb',
                           fontSize: '13px',
                           fontWeight: aspectRatio === mode.key ? 700 : 500,
                           cursor: 'pointer'
