@@ -29,9 +29,13 @@ fn find_tool(exe_name: &str) -> PathBuf {
             if c1.exists() {
                 return c1;
             }
-            let c2 = dir.join(exe_name);
+            let c2 = dir.join("_up_").join("resources").join("bin").join(exe_name);
             if c2.exists() {
                 return c2;
+            }
+            let c3 = dir.join(exe_name);
+            if c3.exists() {
+                return c3;
             }
         }
     }

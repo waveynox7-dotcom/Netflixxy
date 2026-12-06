@@ -1,6 +1,6 @@
 [package]
 name = "netflixxy"
-version = "1.0.8"
+version = "2.0.0"
 description = "Personal Netflix-style offline media browser and player for Windows"
 authors = ["NetFlixxy"]
 edition = "2021"
