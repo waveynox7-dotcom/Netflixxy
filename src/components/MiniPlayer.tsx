@@ -152,6 +152,7 @@ export const MiniPlayer: React.FC = () => {
     (window as any).electronAPI?.notifyPlaybackStatus?.('loading');
 
     let destroyed = false;
+    let directCleanup: (() => void) | null = null;
     const resume = initData.currentTime || 0;
 
     (window as any).electronAPI
@@ -182,9 +183,30 @@ export const MiniPlayer: React.FC = () => {
 
         if (isDirectNative) {
           const directUrl = `http://127.0.0.1:39281/stream?file=${encodeURIComponent(initData.filePath)}`;
+          const seekToResume = () => {
+            if (destroyed || resume <= 0) return;
+            if (Math.abs(video.currentTime - resume) > 1.5) {
+              video.currentTime = resume;
+            }
+          };
+          const onLoadedMeta = () => {
+            seekToResume();
+            if (initData.isPlaying) video.play().catch(() => {});
+          };
+          const onCanPlay = () => {
+            if (resume > 0 && video.currentTime < 3) seekToResume();
+          };
+          video.addEventListener('loadedmetadata', onLoadedMeta, { once: true });
+          video.addEventListener('canplay', onCanPlay, { once: true });
+          directCleanup = () => {
+            video.removeEventListener('loadedmetadata', onLoadedMeta);
+            video.removeEventListener('canplay', onCanPlay);
+          };
           video.src = directUrl;
-          if (resume > 0) video.currentTime = resume;
-          if (initData.isPlaying) video.play().catch(() => {});
+          if (video.readyState >= 1) {
+            seekToResume();
+            if (initData.isPlaying) video.play().catch(() => {});
+          }
         } else if (Hls.isSupported()) {
           if (video.src) {
             video.removeAttribute('src');
@@ -212,11 +234,17 @@ export const MiniPlayer: React.FC = () => {
 
           hls.on(Hls.Events.MANIFEST_PARSED, () => {
             if (destroyed) return;
+            if (resume > 3 && Math.abs(video.currentTime - resume) > 3) {
+              video.currentTime = resume;
+            }
             if (initData.isPlaying) video.play().catch(() => {});
           });
 
           hls.once(Hls.Events.FRAG_BUFFERED, () => {
             if (destroyed) return;
+            if (resume > 3 && video.currentTime < 3) {
+              video.currentTime = resume;
+            }
             if (initData.isPlaying) video.play().catch(() => {});
           });
         }
@@ -227,6 +255,7 @@ export const MiniPlayer: React.FC = () => {
 
     return () => {
       destroyed = true;
+      if (directCleanup) directCleanup();
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
@@ -435,16 +464,21 @@ export const MiniPlayer: React.FC = () => {
       }}
       onMouseEnter={resetControlsTimeout}
     >
-      {/* Draggable video area (native OS window dragging) */}
+      {/* Draggable video area (native OS window dragging via Tauri WebView2) */}
       <div
+        data-tauri-drag-region=""
         style={{
           position: 'absolute',
           top: 0,
           left: 0,
           right: 0,
           bottom: 0,
-          WebkitAppRegion: 'drag' as any,
           zIndex: 10
+        }}
+        onPointerDown={(e) => {
+          if (e.button === 0 && e.detail === 1) {
+            (window as any).__TAURI_INTERNALS__?.invoke('plugin:window|start_dragging').catch(() => {});
+          }
         }}
         onDoubleClick={handleExpand}
       />
@@ -528,54 +562,47 @@ export const MiniPlayer: React.FC = () => {
             display: 'flex',
             alignItems: 'center',
             gap: '6px',
-            pointerEvents: showControls ? 'auto' : 'none',
-            WebkitAppRegion: 'no-drag' as any
+            pointerEvents: showControls ? 'auto' : 'none'
           }}
         >
           {/* Expand to Main Window button */}
           <button
+            className="nfx-pill-btn"
             onClick={handleExpand}
             style={{
-              background: 'rgba(255,255,255,0.12)',
-              border: 'none',
-              borderRadius: '4px',
+              background: 'rgba(20, 20, 24, 0.78)',
+              border: '1px solid rgba(255, 255, 255, 0.16)',
+              borderRadius: '6px',
               color: '#fff',
               cursor: 'pointer',
-              padding: '4px 6px',
+              padding: '5px 7px',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              transition: 'background 0.15s',
-              pointerEvents: showControls ? 'auto' : 'none',
-              WebkitAppRegion: 'no-drag' as any
+              pointerEvents: showControls ? 'auto' : 'none'
             }}
             title="Expand to Full Player"
-            onMouseEnter={(e) => (e.currentTarget.style.background = '#e50914')}
-            onMouseLeave={(e) => (e.currentTarget.style.background = 'rgba(255,255,255,0.12)')}
           >
             <Maximize2 size={13} />
           </button>
 
           {/* Close mini player */}
           <button
+            className="nfx-pill-btn"
             onClick={handleClose}
             style={{
-              background: 'rgba(255,255,255,0.12)',
-              border: 'none',
-              borderRadius: '4px',
+              background: 'rgba(20, 20, 24, 0.78)',
+              border: '1px solid rgba(255, 255, 255, 0.16)',
+              borderRadius: '6px',
               color: '#fff',
               cursor: 'pointer',
-              padding: '4px 6px',
+              padding: '5px 7px',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              transition: 'background 0.15s',
-              pointerEvents: showControls ? 'auto' : 'none',
-              WebkitAppRegion: 'no-drag' as any
+              pointerEvents: showControls ? 'auto' : 'none'
             }}
             title="Close Mini Player (Ctrl+M)"
-            onMouseEnter={(e) => (e.currentTarget.style.background = '#e50914')}
-            onMouseLeave={(e) => (e.currentTarget.style.background = 'rgba(255,255,255,0.12)')}
           >
             <X size={14} />
           </button>
@@ -599,46 +626,42 @@ export const MiniPlayer: React.FC = () => {
         }}
       >
         <button
+          className="nfx-pill-btn"
           onClick={() => skip(-5)}
           style={{
-            background: 'rgba(0,0,0,0.6)',
-            border: 'none',
+            background: 'rgba(18, 18, 22, 0.80)',
+            border: '1px solid rgba(255, 255, 255, 0.16)',
             borderRadius: '50%',
             color: '#fff',
-            width: '32px',
-            height: '32px',
+            width: '34px',
+            height: '34px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             cursor: 'pointer',
-            transition: 'background 0.15s, transform 0.1s',
-            pointerEvents: showControls ? 'auto' : 'none',
-            WebkitAppRegion: 'no-drag' as any
+            pointerEvents: showControls ? 'auto' : 'none'
           }}
           title="Rewind 5s (Left Arrow)"
-          onMouseEnter={(e) => (e.currentTarget.style.background = '#e50914')}
-          onMouseLeave={(e) => (e.currentTarget.style.background = 'rgba(0,0,0,0.6)')}
         >
           <RotateCcw size={16} />
         </button>
 
         <button
+          className="nfx-play-btn"
           onClick={togglePlay}
           style={{
             background: '#e50914',
-            border: 'none',
+            border: '1px solid rgba(255, 255, 255, 0.22)',
             borderRadius: '50%',
             color: '#fff',
-            width: '40px',
-            height: '40px',
+            width: '42px',
+            height: '42px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             cursor: 'pointer',
-            boxShadow: '0 4px 12px rgba(229, 9, 20, 0.5)',
-            transition: 'transform 0.1s',
-            pointerEvents: showControls ? 'auto' : 'none',
-            WebkitAppRegion: 'no-drag' as any
+            boxShadow: '0 4px 14px rgba(229, 9, 20, 0.5)',
+            pointerEvents: showControls ? 'auto' : 'none'
           }}
           title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
         >
@@ -646,25 +669,22 @@ export const MiniPlayer: React.FC = () => {
         </button>
 
         <button
+          className="nfx-pill-btn"
           onClick={() => skip(5)}
           style={{
-            background: 'rgba(0,0,0,0.6)',
-            border: 'none',
+            background: 'rgba(18, 18, 22, 0.80)',
+            border: '1px solid rgba(255, 255, 255, 0.16)',
             borderRadius: '50%',
             color: '#fff',
-            width: '32px',
-            height: '32px',
+            width: '34px',
+            height: '34px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             cursor: 'pointer',
-            transition: 'background 0.15s, transform 0.1s',
-            pointerEvents: showControls ? 'auto' : 'none',
-            WebkitAppRegion: 'no-drag' as any
+            pointerEvents: showControls ? 'auto' : 'none'
           }}
           title="Forward 5s (Right Arrow)"
-          onMouseEnter={(e) => (e.currentTarget.style.background = '#e50914')}
-          onMouseLeave={(e) => (e.currentTarget.style.background = 'rgba(0,0,0,0.6)')}
         >
           <RotateCw size={16} />
         </button>
@@ -693,6 +713,7 @@ export const MiniPlayer: React.FC = () => {
         </span>
 
         <button
+          className="nfx-icon-btn"
           onClick={toggleMute}
           style={{
             background: 'none',
@@ -702,8 +723,7 @@ export const MiniPlayer: React.FC = () => {
             display: 'flex',
             alignItems: 'center',
             padding: '2px',
-            pointerEvents: showControls ? 'auto' : 'none',
-            WebkitAppRegion: 'no-drag' as any
+            pointerEvents: showControls ? 'auto' : 'none'
           }}
           title="Mute / Unmute (M)"
         >

@@ -2,7 +2,7 @@ import React, { useRef } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { MediaCard } from './MediaCard';
 import { MediaItem, SeriesItem, WatchProgress, WatchedShowItem } from '../types/media';
-import { getSeriesResumeEpisode } from '../utils/progress';
+import { getSeriesResumeEpisode, getProgressForPath } from '../utils/progress';
 
 interface MediaRowProps {
   title: string;
@@ -63,7 +63,7 @@ export const MediaRow: React.FC<MediaRowProps> = ({
         {items.map((item) => {
           let prog: WatchProgress | null = null;
           if (item.type === 'movie') {
-            prog = progressMap[(item as any).filePath] || null;
+            prog = getProgressForPath(progressMap, (item as any).filePath) || null;
           } else if (item.type === 'series') {
             const resumeInfo = getSeriesResumeEpisode(item as SeriesItem, progressMap);
             prog = resumeInfo.progress;

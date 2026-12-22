@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Search, Settings as SettingsIcon } from 'lucide-react';
+import { Search, Settings as SettingsIcon, Minus, Square, Copy, X } from 'lucide-react';
 import logoPng from '../assets/logo.png';
 
 interface NavbarProps {
@@ -20,6 +20,12 @@ export const Navbar: React.FC<NavbarProps> = ({
 }) => {
   const [isScrolled, setIsScrolled] = useState(false);
   const [showSearchInput, setShowSearchInput] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(true);
+
+  useEffect(() => {
+    const api = (window as any).electronAPI;
+    api?.windowIsMaximized?.().then((val: boolean) => setIsMaximized(!!val)).catch(() => {});
+  }, []);
 
   useEffect(() => {
     const handleScroll = () => {
@@ -29,8 +35,22 @@ export const Navbar: React.FC<NavbarProps> = ({
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
+  const handleHeaderMouseDown = (e: React.MouseEvent<HTMLElement>) => {
+    if (e.button !== 0 || e.detail !== 1) return;
+    if ((e.target as HTMLElement).closest('button, input, a, .no-drag')) return;
+    (window as any).electronAPI?.startWindowDrag?.().catch?.(() => {});
+  };
+
+  const handleHeaderDoubleClick = (e: React.MouseEvent<HTMLElement>) => {
+    if ((e.target as HTMLElement).closest('button, input, a, .no-drag')) return;
+    (window as any).electronAPI?.windowToggleMaximize?.().then((val: boolean) => setIsMaximized(!!val)).catch?.(() => {});
+  };
+
   return (
     <header
+      data-tauri-drag-region=""
+      onMouseDown={handleHeaderMouseDown}
+      onDoubleClick={handleHeaderDoubleClick}
       className={`fixed top-0 left-0 right-0 z-50 transition-all duration-300 px-8 py-4 flex items-center justify-between ${
         isScrolled ? 'nav-solid' : 'nav-transparent'
       }`}
@@ -38,17 +58,19 @@ export const Navbar: React.FC<NavbarProps> = ({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        padding: '16px 36px',
+        padding: '16px 20px 16px 36px',
         position: 'fixed',
         top: 0,
         left: 0,
         right: 0,
-        zIndex: 50
-      }}
+        zIndex: 50,
+        WebkitAppRegion: 'drag'
+      } as React.CSSProperties}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: '36px' }}>
         {/* Brand Logo */}
         <div
+          className="no-drag"
           onClick={() => setActiveTab('home')}
           style={{
             display: 'flex',
@@ -56,8 +78,9 @@ export const Navbar: React.FC<NavbarProps> = ({
             gap: '10px',
             cursor: 'pointer',
             background: 'transparent',
-            borderRadius: 0
-          }}
+            borderRadius: 0,
+            WebkitAppRegion: 'no-drag'
+          } as React.CSSProperties}
         >
           <img
             src={logoPng}
@@ -87,7 +110,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <nav style={{ display: 'flex', gap: '20px' }}>
+        <nav className="no-drag" style={{ display: 'flex', gap: '20px', WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
           {(['home', 'series', 'movies', 'anime', 'watched'] as const).map((tab) => (
             <button
               key={tab}
@@ -114,7 +137,7 @@ export const Navbar: React.FC<NavbarProps> = ({
       </div>
 
       {/* Right Action Icons */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '18px' }}>
+      <div className="no-drag" style={{ display: 'flex', alignItems: 'center', gap: '14px', WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
         {/* Real-time Search */}
         <div
           style={{
@@ -169,6 +192,96 @@ export const Navbar: React.FC<NavbarProps> = ({
         >
           <SettingsIcon size={20} />
         </button>
+
+        {/* Minimal Frameless Window Controls */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '2px', marginLeft: '6px' }}>
+          <button
+            type="button"
+            title="Minimize"
+            onClick={() => (window as any).electronAPI?.windowMinimize?.()}
+            style={{
+              width: '32px',
+              height: '28px',
+              borderRadius: '6px',
+              border: 'none',
+              background: 'transparent',
+              color: 'rgba(255,255,255,0.82)',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              transition: 'background 0.15s, color 0.15s'
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = 'rgba(255,255,255,0.14)';
+              e.currentTarget.style.color = '#fff';
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = 'transparent';
+              e.currentTarget.style.color = 'rgba(255,255,255,0.82)';
+            }}
+          >
+            <Minus size={14} />
+          </button>
+          <button
+            type="button"
+            title={isMaximized ? 'Restore' : 'Maximize'}
+            onClick={() =>
+              (window as any).electronAPI?.windowToggleMaximize?.().then((val: boolean) => setIsMaximized(!!val)).catch?.(() => {})
+            }
+            style={{
+              width: '32px',
+              height: '28px',
+              borderRadius: '6px',
+              border: 'none',
+              background: 'transparent',
+              color: 'rgba(255,255,255,0.82)',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              transition: 'background 0.15s, color 0.15s'
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = 'rgba(255,255,255,0.14)';
+              e.currentTarget.style.color = '#fff';
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = 'transparent';
+              e.currentTarget.style.color = 'rgba(255,255,255,0.82)';
+            }}
+          >
+            {isMaximized ? <Copy size={11} /> : <Square size={11} />}
+          </button>
+          <button
+            type="button"
+            title="Close"
+            onClick={() => (window as any).electronAPI?.windowClose?.()}
+            style={{
+              width: '32px',
+              height: '28px',
+              borderRadius: '6px',
+              border: 'none',
+              background: 'transparent',
+              color: 'rgba(255,255,255,0.82)',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              transition: 'background 0.15s, color 0.15s'
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = '#e50914';
+              e.currentTarget.style.color = '#fff';
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = 'transparent';
+              e.currentTarget.style.color = 'rgba(255,255,255,0.82)';
+            }}
+          >
+            <X size={14} />
+          </button>
+        </div>
       </div>
 
       <style>{`

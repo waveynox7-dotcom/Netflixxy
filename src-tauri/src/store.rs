@@ -177,8 +177,23 @@ pub fn get_all_progress() -> HashMap<String, ProgressEntry> {
     guard.as_ref().cloned().unwrap_or_default()
 }
 
+fn find_matching_progress_key<'a>(
+    map: &'a HashMap<String, ProgressEntry>,
+    file_path: &str,
+) -> Option<&'a str> {
+    if map.contains_key(file_path) {
+        return map.get_key_value(file_path).map(|(k, _)| k.as_str());
+    }
+    let norm = file_path.trim().replace('/', "\\").to_lowercase();
+    map.keys()
+        .find(|k| k.trim().replace('/', "\\").to_lowercase() == norm)
+        .map(|k| k.as_str())
+}
+
 pub fn get_progress(file_path: &str) -> Option<ProgressEntry> {
-    get_all_progress().get(file_path).cloned()
+    let all = get_all_progress();
+    find_matching_progress_key(&all, file_path)
+        .and_then(|k| all.get(k).cloned())
 }
 
 pub fn flush_progress_now() {
@@ -203,7 +218,10 @@ pub fn save_progress(file_path: &str, data: ProgressSaveInput) -> ProgressEntry 
             *guard = Some(loaded);
         }
         let map = guard.as_mut().unwrap();
-        let existing = map.get(file_path).cloned().unwrap_or_default();
+        let target_key = find_matching_progress_key(map, file_path)
+            .map(|k| k.to_string())
+            .unwrap_or_else(|| file_path.to_string());
+        let existing = map.get(&target_key).cloned().unwrap_or_default();
 
         let duration = data.duration.unwrap_or(existing.duration);
         let current_time = data.current_time.unwrap_or(existing.current_time);
@@ -218,7 +236,7 @@ pub fn save_progress(file_path: &str, data: ProgressSaveInput) -> ProgressEntry 
         let sub_delay = data.sub_delay.unwrap_or(existing.sub_delay);
 
         let entry = ProgressEntry {
-            file_path: file_path.to_string(),
+            file_path: target_key.clone(),
             current_time,
             duration,
             percentage,
@@ -226,7 +244,7 @@ pub fn save_progress(file_path: &str, data: ProgressSaveInput) -> ProgressEntry 
             sub_delay,
             updated_at: now_millis(),
         };
-        map.insert(file_path.to_string(), entry.clone());
+        map.insert(target_key, entry.clone());
         entry
     };
 

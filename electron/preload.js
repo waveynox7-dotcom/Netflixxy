@@ -55,6 +55,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openMiniPlayer: (data) => ipcRenderer.invoke('mini:open', data),
   closeMiniPlayer: (data) => ipcRenderer.invoke('mini:close', data),
   getMiniInitData: () => ipcRenderer.invoke('mini:getInitData'),
+  windowMinimize: () => ipcRenderer.invoke('window:minimize'),
+  windowToggleMaximize: () => ipcRenderer.invoke('window:toggleMaximize'),
+  windowClose: () => ipcRenderer.invoke('window:close'),
+  windowIsMaximized: () => ipcRenderer.invoke('window:isMaximized'),
   syncVolume: (volData) => ipcRenderer.invoke('volume:sync', volData),
   onVolumeUpdate: (callback) => {
     const subscription = (_event, data) => callback(data);

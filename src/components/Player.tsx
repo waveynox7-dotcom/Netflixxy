@@ -3,6 +3,7 @@ import {
   Play,
   Pause,
   Maximize,
+  Maximize2,
   Minimize,
   ArrowLeft,
   FastForward,
@@ -24,6 +25,7 @@ import logoPng from '../assets/logo.png';
 import { SkipBadge } from './SkipBadge';
 import { VolumeIcon } from './VolumeIcon';
 import { CenterPopup, CenterPopupRef } from './CenterPopup';
+import { EpisodeDeckOverlay } from './EpisodeDeckOverlay';
 import { useMediaPlayer, formatMediaTime, formatSkipDelta } from '../hooks/useMediaPlayer';
 import { MediaItem, SeriesItem, EpisodeItem, WatchProgress } from '../types/media';
 import {
@@ -33,136 +35,6 @@ import {
   loadCustomSubPaths,
   persistCustomSubPaths
 } from '../utils/subtitles';
-
-interface MemoizedEpisodeListProps {
-  episodes: EpisodeItem[];
-  currentEpisodeId?: string | null;
-  currentEpisode?: EpisodeItem | null;
-  progressMap: Record<string, WatchProgress>;
-  onSelectEpisode?: (episode: EpisodeItem) => void;
-  onCloseDrawer: () => void;
-}
-
-const MemoizedEpisodeList = React.memo<MemoizedEpisodeListProps>(({
-  episodes,
-  currentEpisodeId,
-  currentEpisode,
-  progressMap,
-  onSelectEpisode,
-  onCloseDrawer
-}) => {
-  return (
-    <div style={{ flex: 1, overflowY: 'auto', padding: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-      {episodes.map((ep) => {
-        const isCurrent = Boolean(
-          ep && currentEpisode && (
-            (ep.filePath && currentEpisode.filePath && ep.filePath.toLowerCase() === currentEpisode.filePath.toLowerCase()) ||
-            (ep.id && currentEpisode.id && String(ep.id) === String(currentEpisode.id)) ||
-            (ep.season != null && ep.episode != null && currentEpisode.season != null && currentEpisode.episode != null &&
-             Number(ep.season) === Number(currentEpisode.season) && Number(ep.episode) === Number(currentEpisode.episode))
-          )
-        );
-        const epThumb = (window as any).electronAPI?.getThumbUrl(ep.thumbnail || ep.filePath);
-        const epDur = (ep.duration && ep.duration > 0)
-          ? ep.duration
-          : (progressMap[ep.filePath]?.duration || 0);
-
-        const epDurationStr = epDur > 0
-          ? (epDur >= 3600
-              ? `${Math.floor(epDur / 3600)}h ${Math.round((epDur % 3600) / 60)}m`
-              : `${Math.round(epDur / 60)}m`)
-          : null;
-
-        return (
-          <div
-            key={ep.filePath || `${ep.season}-${ep.episode}` || ep.id}
-            onClick={() => {
-              if (onSelectEpisode) {
-                onSelectEpisode(ep);
-                onCloseDrawer();
-              }
-            }}
-            style={{
-              display: 'flex',
-              gap: '14px',
-              padding: '12px',
-              borderRadius: '8px',
-              background: isCurrent ? 'rgba(229, 9, 20, 0.18)' : '#000000',
-              border: isCurrent ? '1px solid #e50914' : '1px solid #1a1a1a',
-              cursor: 'pointer',
-              transition: 'all 0.2s ease',
-              position: 'relative'
-            }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.background = isCurrent ? 'rgba(229, 9, 20, 0.28)' : '#141414';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.background = isCurrent ? 'rgba(229, 9, 20, 0.18)' : '#000000';
-            }}
-          >
-            <div
-              style={{
-                width: '120px',
-                aspectRatio: '16/9',
-                borderRadius: '4px',
-                overflow: 'hidden',
-                backgroundColor: '#111',
-                position: 'relative',
-                flexShrink: 0
-              }}
-            >
-              <img
-                src={epThumb}
-                alt={ep.title}
-                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                loading="lazy"
-              />
-              <div
-                style={{
-                  position: 'absolute',
-                  inset: 0,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  background: 'rgba(0, 0, 0, 0.35)'
-                }}
-              >
-                <Play size={18} fill="#fff" />
-              </div>
-            </div>
-
-            <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
-                <span style={{ fontSize: '14px', fontWeight: 700, color: '#ffffff' }}>
-                  {ep.episode}. {ep.title}
-                </span>
-                {epDurationStr && (
-                  <span style={{ fontSize: '12px', color: isCurrent ? '#ffffff' : '#888', fontWeight: 500, flexShrink: 0, marginLeft: '8px' }}>
-                    {epDurationStr}
-                  </span>
-                )}
-              </div>
-              {ep.overview && (
-                <p
-                  style={{
-                    fontSize: '12px',
-                    color: isCurrent ? 'rgba(255, 255, 255, 0.92)' : '#777',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                    margin: 0
-                  }}
-                >
-                  {ep.overview}
-                </p>
-              )}
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
-});
 
 export interface AudioTrackInfo {
   index: number;
@@ -372,6 +244,12 @@ export const Player: React.FC<PlayerProps> = ({
   const activePlayerRef = useRef<'main' | 'mini'>('main');
   activePlayerRef.current = activePlayer;
 
+  const [isMiniMode, setIsMiniMode] = useState(false);
+  const isMiniModeRef = useRef(false);
+  isMiniModeRef.current = isMiniMode;
+  const miniProgressFillRef = useRef<HTMLDivElement>(null);
+  const miniTimeLabelRef = useRef<HTMLSpanElement>(null);
+
   const initialResume = progress && progress.currentTime > 5 && !progress.completed ? progress.currentTime : 0;
   const [streamStartOffset, setStreamStartOffset] = useState<number>(initialResume);
   const streamStartOffsetRef = useRef<number>(initialResume);
@@ -398,6 +276,7 @@ export const Player: React.FC<PlayerProps> = ({
   const timeLabelRef = useRef<HTMLSpanElement>(null);
   const rafIdRef = useRef<number | null>(null);
   const lastSavedSecRef = useRef<number>(-1);
+  const pendingResumeRef = useRef<number>(initialResume);
   const hlsRef = useRef<Hls | null>(null);
   const dragTargetRef = useRef<number | null>(null);
   const lastLoadedFileRef = useRef<string | null>(null);
@@ -410,8 +289,15 @@ export const Player: React.FC<PlayerProps> = ({
     if (scrubberThumbRef.current) {
       scrubberThumbRef.current.style.left = `${pct}%`;
     }
+    const label = `${formatMediaTime(cur, dur >= 3600)} / ${formatMediaTime(dur, dur >= 3600)}`;
     if (timeLabelRef.current) {
-      timeLabelRef.current.textContent = `${formatMediaTime(cur, dur >= 3600)} / ${formatMediaTime(dur, dur >= 3600)}`;
+      timeLabelRef.current.textContent = label;
+    }
+    if (miniProgressFillRef.current) {
+      miniProgressFillRef.current.style.width = `${pct}%`;
+    }
+    if (miniTimeLabelRef.current) {
+      miniTimeLabelRef.current.textContent = label;
     }
   }, []);
 
@@ -535,9 +421,14 @@ export const Player: React.FC<PlayerProps> = ({
         updateProgressDOM(cur, actualDur);
       });
 
-      // Periodic progress save to store every 5 seconds (not React state on every tick)
+      if (pendingResumeRef.current > 5 && cur >= 5 && Math.abs(cur - pendingResumeRef.current) <= 5) {
+        pendingResumeRef.current = 0;
+      }
+
+      // Periodic progress save to store every 15 seconds (pause/seek/close also save immediately)
       const secFloor = Math.floor(cur);
-      if (secFloor !== lastSavedSecRef.current && secFloor % 5 === 0 && actualDur > 0) {
+      const isWaitingInitialResume = pendingResumeRef.current > 5 && cur < 5;
+      if (!isWaitingInitialResume && secFloor !== lastSavedSecRef.current && secFloor > 0 && secFloor % 15 === 0 && actualDur > 0) {
         lastSavedSecRef.current = secFloor;
         onUpdateProgress(currentFilePath, cur, actualDur);
       }
@@ -624,7 +515,7 @@ export const Player: React.FC<PlayerProps> = ({
     if (videoRef.current && currentFilePath) {
       const cur = videoRef.current.currentTime;
       const dur = duration > 0 ? duration : (mediaDetailsRef.current?.duration || videoRef.current.duration || 0);
-      if (dur > 0 && cur > 0) {
+      if (dur > 0 && cur > 0 && !(pendingResumeRef.current > 5 && cur < 5)) {
         onUpdateProgress(currentFilePath, cur, dur);
       }
     }
@@ -636,9 +527,14 @@ export const Player: React.FC<PlayerProps> = ({
     if (videoRef.current && currentFilePath) {
       const cur = videoRef.current.currentTime;
       const dur = duration > 0 ? duration : (mediaDetailsRef.current?.duration || videoRef.current.duration || 0);
-      if (dur > 0 && cur > 0) {
+      if (dur > 0 && cur > 0 && !(pendingResumeRef.current > 5 && cur < 5)) {
         onUpdateProgress(currentFilePath, cur, dur);
       }
+    }
+    if (isMiniModeRef.current) {
+      isMiniModeRef.current = false;
+      setIsMiniMode(false);
+      (window as any).electronAPI?.closeMiniPlayer?.({ closePlayback: true });
     }
     (window as any).electronAPI?.notifyPlaybackStatus?.('stopped');
     (window as any).electronAPI?.clearDiscordPresence?.();
@@ -655,12 +551,16 @@ export const Player: React.FC<PlayerProps> = ({
 
   useEffect(() => {
     return () => {
+      if (isMiniModeRef.current) {
+        isMiniModeRef.current = false;
+        (window as any).electronAPI?.closeMiniPlayer?.({ closePlayback: true });
+      }
       const path = currentFilePathRef.current;
       const vid = videoRef.current;
       if (vid && path) {
         const cur = vid.currentTime;
         const dur = durationRef.current > 0 ? durationRef.current : (vid.duration || 0);
-        if (dur > 0 && cur > 0) {
+        if (dur > 0 && cur > 0 && !(pendingResumeRef.current > 5 && cur < 5)) {
           onUpdateProgress(path, cur, dur);
         }
       }
@@ -711,26 +611,19 @@ export const Player: React.FC<PlayerProps> = ({
 
 
 
-  // Mini player handoff
+  // Instant 1-click in-place MiniPlayer handoff (keeps video & decoder alive with 0 re-buffering)
   const handleOpenMiniPlayer = useCallback(() => {
-    if (activePlayerRef.current === 'mini') return;
+    if (isMiniModeRef.current) return;
 
     const video = videoRef.current;
     const wasPlaying = isPlaying || (video ? !video.paused : false);
     const curTime = video ? video.currentTime : currentTime;
 
-    // Immediately pause and mute main video so nothing makes sound while hidden
-    if (video) {
-      video.pause();
-      video.muted = true;
-    }
-    pause();
-    setActivePlayer('mini');
-    activePlayerRef.current = 'mini';
-
-    setShowControls(false);
-    if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
-    lastPointerPosRef.current = null;
+    isMiniModeRef.current = true;
+    setIsMiniMode(true);
+    setShowSettings(false);
+    setShowEpisodesDrawer(false);
+    resetControlsTimeout();
 
     const payload = {
       filePath: currentFilePath,
@@ -739,56 +632,55 @@ export const Player: React.FC<PlayerProps> = ({
       item,
       episode
     };
-    if (onOpenMiniPlayer) {
-      onOpenMiniPlayer(curTime, wasPlaying);
-    } else if ((window as any).electronAPI?.openMiniPlayer) {
+    if ((window as any).electronAPI?.openMiniPlayer) {
       (window as any).electronAPI.openMiniPlayer(payload);
+    } else if (onOpenMiniPlayer) {
+      onOpenMiniPlayer(curTime, wasPlaying);
     }
-  }, [isPlaying, currentTime, pause, onOpenMiniPlayer, currentFilePath, item, episode]);
+  }, [isPlaying, currentTime, resetControlsTimeout, onOpenMiniPlayer, currentFilePath, item, episode]);
 
-  // Mini player handoff: sync time and play state back to main player on close / expand
+  const handleExitMiniPlayer = useCallback(() => {
+    if (!isMiniModeRef.current) return;
+    const video = videoRef.current;
+    const wasPlaying = isPlaying || (video ? !video.paused : false);
+    isMiniModeRef.current = false;
+    setIsMiniMode(false);
+    resetControlsTimeout();
+    (window as any).electronAPI?.closeMiniPlayer?.({ expand: true });
+    if (wasPlaying && video) {
+      setTimeout(() => {
+        if (video.paused) video.play().catch(() => {});
+      }, 90);
+    }
+  }, [isPlaying, resetControlsTimeout]);
+
+  // Mini player handoff: handle global toggle (Ctrl+M / Right Alt) and restore events
   useEffect(() => {
-    const unsubResume = (window as any).electronAPI?.onMiniCloseResume((data: any) => {
+    const unsubResume = (window as any).electronAPI?.onMiniCloseResume?.((data: any) => {
       if (data?.closePlayback) {
         handlePlayerClose();
         return;
       }
-      if (data && typeof data.currentTime === 'number') {
-        setActivePlayer('main');
-        activePlayerRef.current = 'main';
-
-        setShowControls(false);
-        if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
-        lastPointerPosRef.current = null;
-
-        const video = videoRef.current;
-        if (video) {
-          video.muted = false;
-          video.currentTime = data.currentTime;
-        }
-
-        seekTo(data.currentTime);
-
-        if (data.isPlaying) {
-          if (video) {
-            video.play().catch(() => {});
-          }
-          play();
-        } else {
-          pause();
-        }
-      }
+      isMiniModeRef.current = false;
+      setIsMiniMode(false);
+      setActivePlayer('main');
+      activePlayerRef.current = 'main';
     });
 
-    const unsubGlobalToggle = (window as any).electronAPI?.onGlobalToggleMini(() => {
+    const unsubGlobalToggle = (window as any).electronAPI?.onGlobalToggleMini?.(() => {
       handleOpenMiniPlayer();
+    });
+
+    const unsubRequestClose = (window as any).electronAPI?.onRequestCloseMini?.(() => {
+      handleExitMiniPlayer();
     });
 
     return () => {
       if (unsubResume) unsubResume();
       if (unsubGlobalToggle) unsubGlobalToggle();
+      if (unsubRequestClose) unsubRequestClose();
     };
-  }, [seekTo, play, pause, handleOpenMiniPlayer, handlePlayerClose]);
+  }, [handleOpenMiniPlayer, handleExitMiniPlayer, handlePlayerClose]);
 
   // Lock root document scroll while player is open, restore when closed
   useEffect(() => {
@@ -989,6 +881,7 @@ export const Player: React.FC<PlayerProps> = ({
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
+        startFragPrefetch: true,
         backBufferLength: 30,
         maxBufferLength: 60,
         maxMaxBufferLength: 120,
@@ -1008,11 +901,19 @@ export const Player: React.FC<PlayerProps> = ({
 
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (isCancelled()) return;
+        if (resumePos > 5 && Math.abs(video.currentTime - resumePos) > 3) {
+          video.currentTime = resumePos;
+        }
         video.play().catch(() => {});
       });
 
       hls.once(Hls.Events.FRAG_BUFFERED, () => {
         if (isCancelled()) return;
+        if (resumePos > 5 && video.currentTime < 3) {
+          video.currentTime = resumePos;
+        } else {
+          pendingResumeRef.current = 0;
+        }
         video.play().catch(() => {});
       });
 
@@ -1056,6 +957,8 @@ export const Player: React.FC<PlayerProps> = ({
     const sessionId = ++streamSessionRef.current;
     const isCancelled = () => destroyed || streamSessionRef.current !== sessionId;
     const resume = progress && progress.currentTime > 5 && !progress.completed ? progress.currentTime : 0;
+    pendingResumeRef.current = resume;
+    let directCleanup: (() => void) | null = null;
 
     Promise.all([
       (window as any).electronAPI?.getMediaInfo(currentFilePath),
@@ -1118,11 +1021,33 @@ export const Player: React.FC<PlayerProps> = ({
           }
           const directUrl = `http://127.0.0.1:39281/stream?file=${encodeURIComponent(currentFilePath)}`;
           if (video.src !== directUrl) {
+            const seekToResume = () => {
+              if (isCancelled() || resume <= 0) return;
+              if (Math.abs(video.currentTime - resume) > 1.5) {
+                video.currentTime = resume;
+              }
+              pendingResumeRef.current = 0;
+            };
+            const onLoadedMeta = () => {
+              seekToResume();
+              video.play().catch(() => {});
+            };
+            const onCanPlay = () => {
+              if (resume > 0 && video.currentTime < 3) {
+                seekToResume();
+              }
+            };
+            video.addEventListener('loadedmetadata', onLoadedMeta, { once: true });
+            video.addEventListener('canplay', onCanPlay, { once: true });
+            directCleanup = () => {
+              video.removeEventListener('loadedmetadata', onLoadedMeta);
+              video.removeEventListener('canplay', onCanPlay);
+            };
             video.src = directUrl;
-            if (resume > 0) {
-              video.currentTime = resume;
+            if (video.readyState >= 1) {
+              seekToResume();
+              video.play().catch(() => {});
             }
-            video.play().catch(() => {});
           } else {
             applyNativeAudioTrack(video, effectiveAudioIdx);
           }
@@ -1137,6 +1062,7 @@ export const Player: React.FC<PlayerProps> = ({
 
     return () => {
       destroyed = true;
+      if (directCleanup) directCleanup();
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
@@ -1214,7 +1140,11 @@ export const Player: React.FC<PlayerProps> = ({
     setActiveCue(null);
     activeCueRef.current = null;
 
-    fetch(currentTrack.url)
+    const resolvedSubUrl = currentTrack.url.startsWith('/')
+      ? `http://127.0.0.1:39281${currentTrack.url}`
+      : currentTrack.url;
+
+    fetch(resolvedSubUrl)
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.text();
@@ -1222,6 +1152,7 @@ export const Player: React.FC<PlayerProps> = ({
       .then((vtt) => {
         if (cancelled) return;
         const parsed = parseVttCues(vtt);
+        cuesRef.current = parsed;
         setCues(parsed);
         setCuesLoaded(true);
         if (videoRef.current) {
@@ -1586,15 +1517,47 @@ export const Player: React.FC<PlayerProps> = ({
         boxSizing: 'border-box',
         overflow: 'hidden',
         userSelect: 'none',
-        cursor: showControls ? 'default' : 'none',
-        display: activePlayer === 'mini' ? 'none' : 'flex'
+        cursor: showControls || isMiniMode ? 'default' : 'none',
+        display: 'flex'
       }}
       onDoubleClick={(e) => {
         if ((e.target as HTMLElement).closest('button, input, select, textarea, .player-controls')) return;
-        toggleFullscreen();
+        if (isMiniMode || isMiniModeRef.current) {
+          handleExitMiniPlayer();
+        } else {
+          toggleFullscreen();
+        }
       }}
     >
       <style>{customCueStyle}</style>
+
+      {/* MiniPlayer OS drag overlay (single drag moves window cleanly, double-click expands back) */}
+      {isMiniMode && (
+        <div
+          data-tauri-drag-region=""
+          onMouseDown={(e) => {
+            resetControlsTimeout();
+            if (e.button === 0 && e.detail === 1) {
+              const api = (window as any).electronAPI;
+              if (api?.startWindowDrag) {
+                api.startWindowDrag().catch(() => {});
+              } else {
+                (window as any).__TAURI_INTERNALS__?.invoke('plugin:window|start_dragging').catch(() => {});
+              }
+            }
+          }}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            handleExitMiniPlayer();
+          }}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            zIndex: 10,
+            cursor: 'move'
+          }}
+        />
+      )}
 
       {/* HTML5 Video Element */}
       <video
@@ -1641,14 +1604,20 @@ export const Player: React.FC<PlayerProps> = ({
           setVideoError('Video playback error. Please check format or retry.');
         }}
         onEnded={hookEnded}
-        onClick={togglePlay}
-        onDoubleClick={toggleFullscreen}
+        onClick={() => {
+          if (!isMiniMode) togglePlay();
+        }}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          if (isMiniMode || isMiniModeRef.current) handleExitMiniPlayer();
+          else toggleFullscreen();
+        }}
         style={{
           width: '100%',
           height: '100%',
-          objectFit: aspectRatio === 'fill' ? 'fill' : aspectRatio === 'cover' ? 'cover' : 'contain',
+          objectFit: isMiniMode ? 'contain' : (aspectRatio === 'fill' ? 'fill' : aspectRatio === 'cover' ? 'cover' : 'contain'),
           backgroundColor: '#000',
-          cursor: showControls ? 'default' : 'none'
+          cursor: showControls || isMiniMode ? 'default' : 'none'
         }}
       />
 
@@ -1759,13 +1728,12 @@ export const Player: React.FC<PlayerProps> = ({
       {/* On-screen Subtitle Delay Pill */}
       {delayPillText && (
         <div
+          className="liquid-glass-surface"
           style={{
             position: 'absolute',
             top: '70px',
             left: '50%',
             transform: 'translateX(-50%)',
-            background: 'rgba(15, 15, 15, 0.92)',
-            border: '1px solid rgba(255, 255, 255, 0.18)',
             borderRadius: '20px',
             padding: '8px 18px',
             color: '#fff',
@@ -1773,9 +1741,9 @@ export const Player: React.FC<PlayerProps> = ({
             fontWeight: 700,
             pointerEvents: 'none',
             zIndex: 260,
-            boxShadow: '0 4px 16px rgba(0,0,0,0.6)',
             letterSpacing: '0.3px',
-            fontVariantNumeric: 'tabular-nums'
+            fontVariantNumeric: 'tabular-nums',
+            animation: 'tabPaneSlide 0.2s ease'
           }}
         >
           {delayPillText}
@@ -1786,6 +1754,7 @@ export const Player: React.FC<PlayerProps> = ({
       <SkipBadge data={skipBadge} />
 
       {/* Top Header Bar */}
+      {!isMiniMode && (
       <div
         style={{
           position: 'absolute',
@@ -1852,25 +1821,24 @@ export const Player: React.FC<PlayerProps> = ({
           </span>
         </div>
       </div>
+      )}
 
       {/* Next Episode Floating Card (End of episode countdown: last 5 seconds only) */}
-      {nextCountdown !== null && isSeries && hasNextEpisode && (
+      {!isMiniMode && nextCountdown !== null && isSeries && hasNextEpisode && (
         <div
+          className="liquid-glass-surface"
           style={{
             position: 'absolute',
             bottom: '120px',
             right: '48px',
-            background: 'rgba(24,24,24,0.96)',
-            border: '1px solid #e50914',
-            borderRadius: '10px',
+            borderColor: 'rgba(229, 9, 20, 0.72)',
+            borderRadius: '12px',
             padding: '20px 24px',
             display: 'flex',
             flexDirection: 'column',
             gap: '10px',
             zIndex: 220,
-            boxShadow: '0 12px 40px rgba(0,0,0,0.9)',
-            backdropFilter: 'blur(12px)',
-            animation: 'modalIn 0.3s ease'
+            animation: 'modalIn 0.28s cubic-bezier(0.22, 1, 0.36, 1)'
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#aaa', fontSize: '13px' }}>
@@ -1878,6 +1846,7 @@ export const Player: React.FC<PlayerProps> = ({
             <span>Next episode playing in <b style={{ color: '#fff' }}>{nextCountdown}s</b></span>
           </div>
           <button
+            className="nfx-play-btn"
             onClick={() => {
               setNextCountdown(null);
               autoPlayedRef.current = true;
@@ -1905,102 +1874,22 @@ export const Player: React.FC<PlayerProps> = ({
         </div>
       )}
 
-      {/* Netflix-style Episode Preview Drawer */}
-      {showEpisodesDrawer && isSeries && series && (
-        <div
-          className="episodes-drawer"
-          style={{
-            position: 'absolute',
-            top: 0,
-            right: 0,
-            bottom: 0,
-            width: '420px',
-            maxWidth: '90vw',
-            background: 'rgba(18, 18, 18, 0.96)',
-            backdropFilter: 'blur(20px)',
-            borderLeft: '1px solid #333',
-            zIndex: 250,
-            display: 'flex',
-            flexDirection: 'column',
-            boxShadow: '-10px 0 35px rgba(0,0,0,0.85)',
-            animation: 'modalIn 0.25s cubic-bezier(0.16, 1, 0.3, 1)'
-          }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          {/* Drawer Header */}
-          <div
-            style={{
-              padding: '24px',
-              borderBottom: '1px solid #282828',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between'
-            }}
-          >
-            <div>
-              <h3 style={{ fontSize: '18px', fontWeight: 800, color: '#fff', marginBottom: '6px' }}>
-                {series.title}
-              </h3>
-              {/* Season Selector */}
-              {seasonsList.length > 1 ? (
-                <select
-                  value={drawerSeason}
-                  onChange={(e) => setDrawerSeason(Number(e.target.value))}
-                  style={{
-                    background: '#282828',
-                    color: '#fff',
-                    border: '1px solid #444',
-                    padding: '6px 12px',
-                    borderRadius: '4px',
-                    fontSize: '13px',
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    outline: 'none'
-                  }}
-                >
-                  {seasonsList.map((sNum) => (
-                    <option key={sNum} value={sNum}>
-                      Season {sNum}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <span style={{ fontSize: '13px', color: '#999', fontWeight: 600 }}>Season 1</span>
-              )}
-            </div>
-            <button
-              onClick={() => setShowEpisodesDrawer(false)}
-              style={{
-                background: 'rgba(255,255,255,0.1)',
-                border: 'none',
-                borderRadius: '50%',
-                width: '32px',
-                height: '32px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: '#fff',
-                cursor: 'pointer'
-              }}
-            >
-              <X size={18} />
-            </button>
-          </div>
-
-          {/* Episode Scroll List (Memoized so it doesn't re-render during playback) */}
-          <MemoizedEpisodeList
-            episodes={series.seasons[drawerSeason] || []}
-            currentEpisodeId={episode?.filePath || null}
-            currentEpisode={episode}
-            progressMap={progressMap}
-            onSelectEpisode={onSelectEpisode}
-            onCloseDrawer={() => setShowEpisodesDrawer(false)}
-          />
-        </div>
+      {/* Fullscreen Vertical Stacked Episodes Overlay */}
+      {!isMiniMode && showEpisodesDrawer && isSeries && series && (
+        <EpisodeDeckOverlay
+          series={series}
+          currentEpisode={episode}
+          seasonsList={seasonsList}
+          drawerSeason={drawerSeason}
+          onChangeSeason={setDrawerSeason}
+          progressMap={progressMap}
+          onSelectEpisode={onSelectEpisode}
+          onClose={() => setShowEpisodesDrawer(false)}
+        />
       )}
 
       {/* Settings Modal (Edit Quality & Subtitles) */}
-      {showSettings && (
+      {!isMiniMode && showSettings && (
         <div
           className="settings-modal liquid-glass-popup"
           style={{
@@ -2563,6 +2452,7 @@ export const Player: React.FC<PlayerProps> = ({
       )}
 
       {/* Bottom Controls Bar */}
+      {!isMiniMode && (
       <div className={`player-controls ${!showControls ? 'hidden-controls' : ''}`}>
         {/* Exact Pointer Seek Bar */}
         <div
@@ -2595,20 +2485,18 @@ export const Player: React.FC<PlayerProps> = ({
           {/* Hover Time Tooltip (above pointer) */}
           {hoverTime !== null && (
             <div
+              className="liquid-glass-surface"
               style={{
                 position: 'absolute',
                 bottom: '24px',
                 left: `${hoverPosition}%`,
                 transform: 'translateX(-50%)',
-                background: 'rgba(15, 15, 15, 0.95)',
-                border: '1px solid #444',
                 color: '#fff',
                 fontSize: '12px',
                 fontWeight: 700,
-                padding: '4px 8px',
-                borderRadius: '6px',
+                padding: '4px 9px',
+                borderRadius: '8px',
                 pointerEvents: 'none',
-                boxShadow: '0 6px 20px rgba(0,0,0,0.85)',
                 whiteSpace: 'nowrap',
                 display: 'flex',
                 alignItems: 'center',
@@ -2689,6 +2577,7 @@ export const Player: React.FC<PlayerProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
             {/* Skip Back 5s */}
             <button
+              className="nfx-icon-btn"
               onClick={() => skip(-5)}
               style={{
                 background: 'none',
@@ -2699,12 +2588,9 @@ export const Player: React.FC<PlayerProps> = ({
                 alignItems: 'center',
                 justifyContent: 'center',
                 position: 'relative',
-                padding: '4px',
-                transition: 'transform 0.15s ease'
+                padding: '4px'
               }}
               title="Rewind 5s (Left Arrow)"
-              onMouseEnter={(e) => (e.currentTarget.style.color = '#e50914')}
-              onMouseLeave={(e) => (e.currentTarget.style.color = '#fff')}
             >
               <RotateCcw size={22} />
               <span style={{ position: 'absolute', fontSize: '9px', fontWeight: 800, top: '50%', left: '50%', transform: 'translate(-50%, -42%)' }}>
@@ -2714,15 +2600,17 @@ export const Player: React.FC<PlayerProps> = ({
 
             {/* Play/Pause Button */}
             <button
+              className="nfx-icon-btn"
               onClick={togglePlay}
-              style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center' }}
+              style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center', padding: '4px' }}
               title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
             >
-              {isPlaying ? <Pause size={26} /> : <Play size={26} fill="#fff" />}
+              {isPlaying ? <Pause size={26} /> : <Play size={26} fill="currentColor" />}
             </button>
 
             {/* Skip Forward 5s */}
             <button
+              className="nfx-icon-btn"
               onClick={() => skip(5)}
               style={{
                 background: 'none',
@@ -2733,12 +2621,9 @@ export const Player: React.FC<PlayerProps> = ({
                 alignItems: 'center',
                 justifyContent: 'center',
                 position: 'relative',
-                padding: '4px',
-                transition: 'transform 0.15s ease'
+                padding: '4px'
               }}
               title="Forward 5s (Right Arrow)"
-              onMouseEnter={(e) => (e.currentTarget.style.color = '#e50914')}
-              onMouseLeave={(e) => (e.currentTarget.style.color = '#fff')}
             >
               <RotateCw size={22} />
               <span style={{ position: 'absolute', fontSize: '9px', fontWeight: 800, top: '50%', left: '50%', transform: 'translate(-50%, -42%)' }}>
@@ -2749,6 +2634,7 @@ export const Player: React.FC<PlayerProps> = ({
             {/* Next Episode Button */}
             {isSeries && (
               <button
+                className={hasNextEpisode ? 'nfx-icon-btn' : undefined}
                 onClick={onNextEpisode}
                 disabled={!hasNextEpisode}
                 title={hasNextEpisode ? 'Next Episode (N)' : 'No Next Episode'}
@@ -2759,13 +2645,10 @@ export const Player: React.FC<PlayerProps> = ({
                   cursor: hasNextEpisode ? 'pointer' : 'default',
                   display: 'flex',
                   alignItems: 'center',
-                  padding: '2px',
-                  transition: 'color 0.2s, transform 0.15s'
+                  padding: '2px'
                 }}
-                onMouseEnter={(e) => hasNextEpisode && (e.currentTarget.style.color = '#e50914')}
-                onMouseLeave={(e) => hasNextEpisode && (e.currentTarget.style.color = '#fff')}
               >
-                <SkipForward size={24} fill={hasNextEpisode ? '#fff' : 'none'} />
+                <SkipForward size={24} fill={hasNextEpisode ? 'currentColor' : 'none'} />
               </button>
             )}
 
@@ -2780,6 +2663,7 @@ export const Player: React.FC<PlayerProps> = ({
             {/* Volume Control: 1% to 100%, mute toggle, animated level bars */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <button
+                className="nfx-icon-btn"
                 onClick={toggleMute}
                 style={{
                   background: 'none',
@@ -2827,6 +2711,7 @@ export const Player: React.FC<PlayerProps> = ({
             {/* Netflix-style Episodes Selector Button */}
             {isSeries && (
               <button
+                className="nfx-pill-btn"
                 onClick={() => {
                   setShowEpisodesDrawer(!showEpisodesDrawer);
                   setShowSettings(false);
@@ -2834,17 +2719,16 @@ export const Player: React.FC<PlayerProps> = ({
                 aria-label="Episodes"
                 title="Episodes"
                 style={{
-                  background: showEpisodesDrawer ? 'rgba(229, 9, 20, 0.2)' : 'none',
-                  border: showEpisodesDrawer ? '1px solid #e50914' : '1px solid transparent',
-                  borderRadius: '6px',
+                  background: showEpisodesDrawer ? 'rgba(229, 9, 20, 0.22)' : 'rgba(255, 255, 255, 0.06)',
+                  border: showEpisodesDrawer ? '1px solid #e50914' : '1px solid rgba(255, 255, 255, 0.14)',
+                  borderRadius: '8px',
                   color: showEpisodesDrawer ? '#e50914' : '#fff',
                   cursor: 'pointer',
                   display: 'flex',
                   alignItems: 'center',
                   padding: '6px 10px',
                   fontSize: '13px',
-                  fontWeight: 600,
-                  transition: 'all 0.2s ease'
+                  fontWeight: 600
                 }}
               >
                 <ListVideo size={20} />
@@ -2853,15 +2737,16 @@ export const Player: React.FC<PlayerProps> = ({
 
             {/* Audio & Subtitles Menu */}
             <button
+              className="nfx-pill-btn"
               onClick={() => {
                 setShowSettings(!showSettings);
                 setShowEpisodesDrawer(false);
               }}
               title="Audio Tracks & Subtitles"
               style={{
-                background: showSettings ? 'rgba(229, 9, 20, 0.2)' : 'none',
-                border: showSettings ? '1px solid #e50914' : '1px solid transparent',
-                borderRadius: '6px',
+                background: showSettings ? 'rgba(229, 9, 20, 0.22)' : 'rgba(255, 255, 255, 0.06)',
+                border: showSettings ? '1px solid #e50914' : '1px solid rgba(255, 255, 255, 0.14)',
+                borderRadius: '8px',
                 color: showSettings ? '#e50914' : '#fff',
                 cursor: 'pointer',
                 display: 'flex',
@@ -2869,8 +2754,7 @@ export const Player: React.FC<PlayerProps> = ({
                 gap: '6px',
                 padding: '6px 10px',
                 fontSize: '13px',
-                fontWeight: 600,
-                transition: 'all 0.2s ease'
+                fontWeight: 600
               }}
             >
               <Captions size={20} />
@@ -2879,6 +2763,7 @@ export const Player: React.FC<PlayerProps> = ({
 
             {/* Mini Player (PiP) Button */}
             <button
+              className="nfx-icon-btn"
               onClick={handleOpenMiniPlayer}
               style={{
                 background: 'none',
@@ -2887,20 +2772,26 @@ export const Player: React.FC<PlayerProps> = ({
                 cursor: 'pointer',
                 display: 'flex',
                 alignItems: 'center',
-                padding: '4px',
-                transition: 'color 0.15s ease'
+                padding: '4px'
               }}
               title="Mini Player (Ctrl+M)"
-              onMouseEnter={(e) => (e.currentTarget.style.color = '#e50914')}
-              onMouseLeave={(e) => (e.currentTarget.style.color = '#fff')}
             >
               <PictureInPicture size={22} />
             </button>
 
             {/* Fullscreen Button */}
             <button
+              className="nfx-icon-btn"
               onClick={toggleFullscreen}
-              style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer' }}
+              style={{
+                background: 'none',
+                border: 'none',
+                color: '#fff',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                padding: '4px'
+              }}
               title="Toggle Fullscreen (F)"
             >
               {isFullscreen ? <Minimize size={22} /> : <Maximize size={22} />}
@@ -2908,6 +2799,234 @@ export const Player: React.FC<PlayerProps> = ({
           </div>
         </div>
       </div>
+      )}
+
+      {/* Instant In-Place MiniPlayer HUD Overlay (Zero-lag, zero re-buffering) */}
+      {isMiniMode && (
+        <>
+          {/* Top Floating Bar */}
+          <div
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
+              padding: '8px 12px',
+              background: 'linear-gradient(180deg, rgba(0,0,0,0.85) 0%, transparent 100%)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              opacity: showControls ? 1 : 0,
+              transition: 'opacity 0.22s ease',
+              zIndex: 100,
+              pointerEvents: 'none'
+            }}
+          >
+            <span
+              style={{
+                fontSize: '12px',
+                fontWeight: 700,
+                color: '#fff',
+                maxWidth: '58%',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                textShadow: '0 1px 3px rgba(0,0,0,0.9)',
+                pointerEvents: 'none'
+              }}
+              title={currentTitle}
+            >
+              {currentTitle}
+            </span>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', pointerEvents: showControls ? 'auto' : 'none' }}>
+              <button
+                className="nfx-pill-btn"
+                onClick={handleExitMiniPlayer}
+                style={{
+                  background: 'rgba(18, 18, 22, 0.78)',
+                  border: '1px solid rgba(255, 255, 255, 0.16)',
+                  borderRadius: '6px',
+                  color: '#fff',
+                  cursor: 'pointer',
+                  padding: '5px 7px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center'
+                }}
+                title="Expand to Full Player (Ctrl+M)"
+              >
+                <Maximize2 size={13} />
+              </button>
+
+              <button
+                className="nfx-pill-btn"
+                onClick={handlePlayerClose}
+                style={{
+                  background: 'rgba(18, 18, 22, 0.78)',
+                  border: '1px solid rgba(255, 255, 255, 0.16)',
+                  borderRadius: '6px',
+                  color: '#fff',
+                  cursor: 'pointer',
+                  padding: '5px 7px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center'
+                }}
+                title="Close Player"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+
+          {/* Center Quick Controls */}
+          <div
+            style={{
+              position: 'absolute',
+              top: '50%',
+              left: '50%',
+              transform: 'translate(-50%, -50%)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '16px',
+              opacity: showControls ? 1 : 0,
+              transition: 'opacity 0.22s ease',
+              zIndex: 100,
+              pointerEvents: 'none'
+            }}
+          >
+            <button
+              className="nfx-pill-btn"
+              onClick={() => skip(-5)}
+              style={{
+                background: 'rgba(18, 18, 22, 0.78)',
+                border: '1px solid rgba(255, 255, 255, 0.16)',
+                borderRadius: '50%',
+                color: '#fff',
+                width: '34px',
+                height: '34px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                pointerEvents: showControls ? 'auto' : 'none'
+              }}
+              title="Rewind 5s (Left Arrow)"
+            >
+              <RotateCcw size={16} />
+            </button>
+
+            <button
+              className="nfx-play-btn"
+              onClick={togglePlay}
+              style={{
+                background: '#e50914',
+                border: '1px solid rgba(255, 255, 255, 0.22)',
+                borderRadius: '50%',
+                color: '#fff',
+                width: '42px',
+                height: '42px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                boxShadow: '0 4px 14px rgba(229, 9, 20, 0.5)',
+                pointerEvents: showControls ? 'auto' : 'none'
+              }}
+              title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
+            >
+              {isPlaying ? <Pause size={20} fill="#fff" /> : <Play size={20} fill="#fff" style={{ marginLeft: '2px' }} />}
+            </button>
+
+            <button
+              className="nfx-pill-btn"
+              onClick={() => skip(5)}
+              style={{
+                background: 'rgba(18, 18, 22, 0.78)',
+                border: '1px solid rgba(255, 255, 255, 0.16)',
+                borderRadius: '50%',
+                color: '#fff',
+                width: '34px',
+                height: '34px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                pointerEvents: showControls ? 'auto' : 'none'
+              }}
+              title="Forward 5s (Right Arrow)"
+            >
+              <RotateCw size={16} />
+            </button>
+          </div>
+
+          {/* Bottom Timestamp & Mute Bar */}
+          <div
+            style={{
+              position: 'absolute',
+              bottom: '4px',
+              left: 0,
+              right: 0,
+              padding: '4px 10px',
+              background: 'linear-gradient(0deg, rgba(0,0,0,0.85) 0%, transparent 100%)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              opacity: showControls ? 1 : 0,
+              transition: 'opacity 0.22s ease',
+              zIndex: 100,
+              pointerEvents: 'none'
+            }}
+          >
+            <span ref={miniTimeLabelRef} style={{ fontSize: '11px', color: '#ccc', fontWeight: 600, pointerEvents: 'none' }}>
+              {formatMediaTime(videoRef.current?.currentTime || currentTime, duration >= 3600)} / {formatMediaTime(duration, duration >= 3600)}
+            </span>
+
+            <button
+              className="nfx-icon-btn"
+              onClick={toggleMute}
+              style={{
+                background: 'none',
+                border: 'none',
+                color: '#fff',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                padding: '2px',
+                pointerEvents: showControls ? 'auto' : 'none'
+              }}
+              title="Mute / Unmute (M)"
+            >
+              <VolumeIcon volume={volume} isMuted={isMuted} size={16} isAnimating={volumeMeterActive} />
+            </button>
+          </div>
+
+          {/* Thin always-visible bottom progress bar */}
+          <div
+            style={{
+              position: 'absolute',
+              bottom: 0,
+              left: 0,
+              right: 0,
+              height: '3px',
+              backgroundColor: 'rgba(255, 255, 255, 0.22)',
+              zIndex: 120,
+              pointerEvents: 'none'
+            }}
+          >
+            <div
+              ref={miniProgressFillRef}
+              style={{
+                height: '100%',
+                width: `${duration > 0 ? Math.min(100, Math.max(0, ((videoRef.current?.currentTime || currentTime) / duration) * 100)) : 0}%`,
+                backgroundColor: '#e50914',
+                transition: 'width 0.1s linear'
+              }}
+            />
+          </div>
+        </>
+      )}
     </div>
   );
 };

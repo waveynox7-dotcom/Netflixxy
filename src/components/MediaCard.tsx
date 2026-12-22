@@ -103,6 +103,7 @@ export const MediaCard: React.FC<MediaCardProps> = ({
           alt={item.title}
           className="card-poster"
           loading="lazy"
+          decoding="async"
           onError={() => setImageError(true)}
           style={{ width: '100%', aspectRatio: '2/3', objectFit: 'cover' }}
         />
@@ -229,17 +230,15 @@ export const MediaCard: React.FC<MediaCardProps> = ({
       {contextMenu &&
         createPortal(
           <div
+            className="liquid-glass-surface liquid-glass-modal-in"
             style={{
               position: 'fixed',
               top: `${Math.min(contextMenu.y, window.innerHeight - 160)}px`,
               left: `${Math.min(contextMenu.x, window.innerWidth - 220)}px`,
               zIndex: 999999,
-              backgroundColor: '#202020',
-              border: '1px solid #383838',
-              borderRadius: '8px',
+              borderRadius: '10px',
               padding: '6px',
               minWidth: '190px',
-              boxShadow: '0 12px 32px rgba(0,0,0,0.95)',
               display: 'flex',
               flexDirection: 'column',
               gap: '2px',

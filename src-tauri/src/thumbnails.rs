@@ -1,12 +1,20 @@
-use crate::ffmpeg::{get_ffmpeg_path, get_ffprobe_path, hidden_command, low_priority_hidden_command};
+use crate::ffmpeg::{get_ffmpeg_path, get_ffprobe_path, low_priority_hidden_command};
 use crate::store;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
+use tokio::sync::Semaphore;
 
 static IS_PAUSED: AtomicBool = AtomicBool::new(false);
+static THUMB_SEMAPHORE: OnceLock<Semaphore> = OnceLock::new();
+
+fn thumb_semaphore() -> &'static Semaphore {
+    // Limit concurrent thumbnail ffmpeg/ffprobe workers to 2 so older 4-core CPUs stay responsive.
+    THUMB_SEMAPHORE.get_or_init(|| Semaphore::new(2))
+}
 
 pub fn pause_thumbnails() {
     IS_PAUSED.store(true, Ordering::SeqCst);
@@ -48,7 +56,7 @@ pub fn get_video_folder_hash(file_path: &str, size_bytes: u64, mtime: f64) -> St
 }
 
 pub fn get_video_duration_sync(file_path: &str) -> f64 {
-    let out = hidden_command(&get_ffprobe_path())
+    let out = low_priority_hidden_command(&get_ffprobe_path())
         .args([
             "-v",
             "error",
@@ -72,19 +80,7 @@ pub fn get_video_duration_sync(file_path: &str) -> f64 {
     300.0
 }
 
-pub async fn generate_thumbnail(
-    file_path: &str,
-    size_bytes: u64,
-    mtime: f64,
-) -> Option<String> {
-    let fp = file_path.to_string();
-    tokio::task::spawn_blocking(move || generate_thumbnail_sync(&fp, size_bytes, mtime))
-        .await
-        .ok()
-        .flatten()
-}
-
-fn generate_thumbnail_sync(file_path: &str, size_bytes: u64, mtime: f64) -> Option<String> {
+fn resolve_thumb_out_path(file_path: &str, size_bytes: u64, mtime: f64) -> PathBuf {
     let settings = store::get_settings();
     let output_dir = if settings.thumbnail_cache_dir.is_empty() {
         store::get_paths().thumbnails_dir.clone()
@@ -96,7 +92,47 @@ fn generate_thumbnail_sync(file_path: &str, size_bytes: u64, mtime: f64) -> Opti
     let folder_hash = get_video_folder_hash(file_path, size_bytes, mtime);
     let video_folder = output_dir.join(folder_hash);
     let _ = fs::create_dir_all(&video_folder);
-    let out_path = video_folder.join("thumb.jpg");
+    video_folder.join("thumb.jpg")
+}
+
+pub fn get_cached_thumbnail_sync(file_path: &str, size_bytes: u64, mtime: f64) -> Option<String> {
+    let out_path = resolve_thumb_out_path(file_path, size_bytes, mtime);
+    if let Ok(meta) = fs::metadata(&out_path) {
+        if meta.len() > 1000 {
+            return Some(out_path.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+pub async fn generate_thumbnail(
+    file_path: &str,
+    size_bytes: u64,
+    mtime: f64,
+) -> Option<String> {
+    // Fast path: return cached thumbnail immediately without waiting on ffmpeg permits.
+    let fp_cached = file_path.to_string();
+    if let Ok(Some(hit)) =
+        tokio::task::spawn_blocking(move || get_cached_thumbnail_sync(&fp_cached, size_bytes, mtime))
+            .await
+    {
+        return Some(hit);
+    }
+
+    if IS_PAUSED.load(Ordering::SeqCst) {
+        return None;
+    }
+
+    let _permit = thumb_semaphore().acquire().await.ok()?;
+    let fp = file_path.to_string();
+    tokio::task::spawn_blocking(move || generate_thumbnail_sync(&fp, size_bytes, mtime))
+        .await
+        .ok()
+        .flatten()
+}
+
+fn generate_thumbnail_sync(file_path: &str, size_bytes: u64, mtime: f64) -> Option<String> {
+    let out_path = resolve_thumb_out_path(file_path, size_bytes, mtime);
 
     if let Ok(meta) = fs::metadata(&out_path) {
         if meta.len() > 1000 {

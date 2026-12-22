@@ -57,28 +57,20 @@ export const RatingModal: React.FC<RatingModalProps> = ({
 
   return (
     <div
+      className="modal-overlay"
       style={{
-        position: 'fixed',
-        inset: 0,
         zIndex: 100,
-        backgroundColor: 'rgba(0,0,0,0.85)',
-        backdropFilter: 'blur(8px)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
         padding: '20px'
       }}
       onClick={onClose}
     >
       <div
+        className="liquid-glass-surface liquid-glass-modal-in"
         style={{
           width: '100%',
           maxWidth: '520px',
-          backgroundColor: '#181818',
-          borderRadius: '12px',
+          borderRadius: '14px',
           overflow: 'hidden',
-          border: '1px solid #333',
-          boxShadow: '0 20px 50px rgba(0,0,0,0.9)',
           position: 'relative'
         }}
         onClick={(e) => e.stopPropagation()}
@@ -297,6 +289,7 @@ export const RatingModal: React.FC<RatingModalProps> = ({
 
               <button
                 type="button"
+                className="nfx-play-btn"
                 onClick={handleSave}
                 style={{
                   background: '#e50914',

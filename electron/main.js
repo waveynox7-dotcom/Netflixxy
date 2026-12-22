@@ -69,9 +69,12 @@ if (!gotSingleInstanceLock) {
 
 app.on('second-instance', () => {
   if (mainWindow && !mainWindow.isDestroyed()) {
-    if (!mainWindow.isVisible()) mainWindow.show();
+    const wasAlwaysOnTop = mainWindow.isAlwaysOnTop();
     if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.setAlwaysOnTop(true);
     mainWindow.focus();
+    if (!wasAlwaysOnTop) mainWindow.setAlwaysOnTop(false);
   } else {
     createWindow();
   }
@@ -158,6 +161,7 @@ function createWindow() {
 
   mainWindow = new BrowserWindow({
     show: false,
+    frame: false,
     width: 1366,
     height: 850,
     minWidth: 1024,
@@ -843,6 +847,27 @@ app.whenReady().then(() => {
   } catch (err) {
     console.warn('[AutoUpdater] Init error:', err);
   }
+
+  ipcMain.handle('window:minimize', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize();
+    return true;
+  });
+  ipcMain.handle('window:toggleMaximize', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    if (mainWindow.isMaximized()) {
+      mainWindow.unmaximize();
+      return false;
+    }
+    mainWindow.maximize();
+    return true;
+  });
+  ipcMain.handle('window:close', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
+    return true;
+  });
+  ipcMain.handle('window:isMaximized', () => {
+    return !!(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized());
+  });
 
   createWindow();
   registerMiniShortcut();

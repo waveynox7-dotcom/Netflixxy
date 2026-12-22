@@ -5,9 +5,11 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::windows::io::AsRawHandle;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 
 const DEFAULT_CLIENT_ID: &str = "868487355114323968";
 const APP_ICON_CANDIDATES: &[&str] = &[
@@ -126,7 +128,30 @@ pub fn connect() {
 fn spawn_pipe_reader(mut reader: File) {
     std::thread::spawn(move || {
         let mut hdr = [0u8; 8];
+        let raw_handle = reader.as_raw_handle();
         loop {
+            let mut avail: u32 = 0;
+            let peek_ok = unsafe {
+                PeekNamedPipe(
+                    raw_handle as _,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    &mut avail,
+                    std::ptr::null_mut(),
+                )
+            };
+            if peek_ok == 0 {
+                break;
+            }
+            if avail < 8 {
+                let still_enabled = { RPC.lock().map(|g| g.enabled && g.pipe.is_some()).unwrap_or(false) };
+                if !still_enabled {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(75));
+                continue;
+            }
             if reader.read_exact(&mut hdr).is_err() {
                 break;
             }
@@ -139,7 +164,8 @@ fn spawn_pipe_reader(mut reader: File) {
                 break;
             }
             if let Ok(json_val) = serde_json::from_slice::<Value>(&buf) {
-                if json_val.get("evt").and_then(|v| v.as_str()) == Some("READY") {
+                let evt = json_val.get("evt").and_then(|v| v.as_str());
+                if evt == Some("READY") {
                     let queued = {
                         let mut g = RPC.lock().unwrap();
                         g.connected = true;
@@ -147,6 +173,24 @@ fn spawn_pipe_reader(mut reader: File) {
                     };
                     if let Some(act) = queued {
                         send_activity_now(Some(act));
+                    }
+                } else if evt == Some("ERROR") {
+                    // Fallback: if Discord rejected ActivityType `type: 3`, strip `type` and retry once.
+                    let retry_act = {
+                        let mut g = RPC.lock().unwrap();
+                        g.last_activity.take().and_then(|mut a| {
+                            if a.get("type").is_some() {
+                                if let Some(obj) = a.as_object_mut() {
+                                    obj.remove("type");
+                                }
+                                Some(a)
+                            } else {
+                                None
+                            }
+                        })
+                    };
+                    if let Some(clean_act) = retry_act {
+                        send_activity_now(Some(clean_act));
                     }
                 }
             }
@@ -205,11 +249,12 @@ pub fn set_enabled(enabled: bool) {
 }
 
 pub fn disconnect() {
-    let mut g = RPC.lock().unwrap();
-    g.enabled = false;
-    g.connected = false;
-    g.pipe = None;
-    g.poster_cache.clear();
+    if let Ok(mut g) = RPC.try_lock() {
+        g.enabled = false;
+        g.connected = false;
+        g.pipe = None;
+        g.poster_cache.clear();
+    }
 }
 
 fn send_activity_now(activity: Option<Value>) {
@@ -425,7 +470,7 @@ pub async fn set_browsing(stats: Option<Value>) {
     };
     let app_icon = get_app_icon_url().await;
     set_activity(json!({
-        "type": 3,
+        "type": 0,
         "details": "Browsing Library",
         "state": stats_str,
         "timestamps": { "start": app_start },
@@ -518,7 +563,7 @@ pub async fn update_playback(data: Value) {
         tokio::join!(fetch_online_poster(title, item_type), get_app_icon_url());
 
     let mut act = json!({
-        "type": 3,
+        "type": 0,
         "details": details,
         "state": state,
         "assets": {

@@ -19,6 +19,7 @@ struct QueueState {
     queue: VecDeque<PreviewJob>,
     is_processing: bool,
     is_paused_for_playback: bool,
+    current_video_id: Option<String>,
     current_pid: Option<u32>,
     current_child: Option<Child>,
 }
@@ -28,10 +29,15 @@ static STATE: Lazy<Mutex<QueueState>> = Lazy::new(|| {
         queue: VecDeque::new(),
         is_processing: false,
         is_paused_for_playback: false,
+        current_video_id: None,
         current_pid: None,
         current_child: None,
     })
 });
+
+pub fn current_video_id() -> Option<String> {
+    STATE.lock().unwrap().current_video_id.clone()
+}
 
 pub fn clean_old_preview_cache() {
     let dir = &store::get_paths().previews_cache_dir;
@@ -78,6 +84,9 @@ pub fn has_preview_frames(video_id: &str) -> bool {
 }
 
 pub fn enqueue_library(lib: &LibraryData) {
+    if crate::cache_cleaner::is_previews_over_budget() {
+        return;
+    }
     let mut items = Vec::new();
     for m in &lib.movies {
         items.push(PreviewJob {
@@ -128,6 +137,8 @@ pub fn pause_for_playback() {
     let child_opt = {
         let mut st = STATE.lock().unwrap();
         st.is_paused_for_playback = true;
+        st.current_video_id = None;
+        st.current_pid = None;
         st.current_child.take()
     };
     if let Some(mut c) = child_opt {
@@ -166,6 +177,13 @@ fn spawn_worker() {
         };
 
         if Path::new(&job.file_path).exists() && !has_preview_frames(&job.id) {
+            if crate::cache_cleaner::is_previews_over_budget() {
+                let mut st = STATE.lock().unwrap();
+                st.is_processing = false;
+                st.current_video_id = None;
+                st.queue.clear();
+                break;
+            }
             let video_dir = store::get_paths().previews_cache_dir.join(&job.id);
             let _ = fs::create_dir_all(&video_dir);
             let output_pattern = video_dir.join("%05d.jpg").to_string_lossy().to_string();
@@ -195,6 +213,7 @@ fn spawn_worker() {
                     if st.is_paused_for_playback {
                         let _ = child.kill();
                     } else {
+                        st.current_video_id = Some(job.id.clone());
                         st.current_pid = Some(pid);
                         st.current_child = Some(child);
                     }
@@ -209,22 +228,27 @@ fn spawn_worker() {
                                 let _ = c.kill();
                                 let _ = c.wait();
                             }
+                            st.current_video_id = None;
+                            st.current_pid = None;
                             Some(false)
                         } else if let Some(c) = st.current_child.as_mut() {
                             match c.try_wait() {
                                 Ok(Some(status)) => {
                                     st.current_child = None;
+                                    st.current_video_id = None;
                                     st.current_pid = None;
                                     Some(status.success())
                                 }
                                 Ok(None) => None,
                                 Err(_) => {
                                     st.current_child = None;
+                                    st.current_video_id = None;
                                     st.current_pid = None;
                                     Some(false)
                                 }
                             }
                         } else {
+                            st.current_video_id = None;
                             Some(false)
                         }
                     };

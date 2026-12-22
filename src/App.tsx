@@ -13,11 +13,13 @@ import { NetflixNIcon } from './components/NetflixLogo';
 import { WatchedSection } from './components/WatchedSection';
 import { RatingModal } from './components/RatingModal';
 import { MediaItem, SeriesItem, EpisodeItem, WatchedShowItem } from './types/media';
-import { getSeriesResumeEpisode, getAllSeriesEpisodes, isEpisodeWatchedCompleted } from './utils/progress';
+import { getSeriesResumeEpisode, getAllSeriesEpisodes, isEpisodeWatchedCompleted, getProgressForPath } from './utils/progress';
 
 export default function App() {
   // Check if loaded into mini player window
-  const isMiniRoute = typeof window !== 'undefined' && window.location.hash.includes('mini');
+  const isMiniRoute =
+    typeof window !== 'undefined' &&
+    ((window as any).__IS_MINI_PLAYER__ === true || window.location.hash.includes('mini'));
   if (isMiniRoute) {
     return <MiniPlayer />;
   }
@@ -29,6 +31,7 @@ export default function App() {
     settings,
     scanning,
     scanStatus,
+    scanProgress,
     loading,
     rescan,
     scanNewShows,
@@ -91,7 +94,7 @@ export default function App() {
 
     // Check movies
     library.movies.forEach((m) => {
-      const p = progressMap[m.filePath];
+      const p = getProgressForPath(progressMap, m.filePath);
       const isCompleted = isEpisodeWatchedCompleted(p);
       if (p && !isCompleted && (p.percentage > 1 || p.currentTime > 5) && !seenIds.has(m.id)) {
         seenIds.add(m.id);
@@ -108,7 +111,7 @@ export default function App() {
       if (resumeInfo.lastUpdatedAt > 0 && resumeInfo.episode) {
         // If all episodes of the series are finished, do not show in continue watching
         const allEps = getAllSeriesEpisodes(s);
-        const allFinished = allEps.length > 0 && allEps.every((e) => isEpisodeWatchedCompleted(progressMap[e.filePath]));
+        const allFinished = allEps.length > 0 && allEps.every((e) => isEpisodeWatchedCompleted(getProgressForPath(progressMap, e.filePath)));
         if (allFinished) return;
 
         // If the final episode has been completed, do not show in continue watching
@@ -353,7 +356,7 @@ export default function App() {
                 <MediaCard
                   key={item.id}
                   item={item}
-                  progress={item.type === 'movie' ? progressMap[(item as any).filePath] : null}
+                  progress={item.type === 'movie' ? getProgressForPath(progressMap, (item as any).filePath) : null}
                   isWatched={Boolean(matchedWatched)}
                   watchedRating={matchedWatched?.rating ?? null}
                   onSelect={(selected) => setSelectedItem(selected)}
@@ -432,7 +435,7 @@ export default function App() {
                 <MediaCard
                   key={m.id}
                   item={m}
-                  progress={progressMap[m.filePath]}
+                  progress={getProgressForPath(progressMap, m.filePath)}
                   isWatched={Boolean(matchedWatched)}
                   watchedRating={matchedWatched?.rating ?? null}
                   onSelect={(selected) => setSelectedItem(selected)}
@@ -558,8 +561,8 @@ export default function App() {
               startFromBeginning
                 ? null
                 : playingEpisode
-                  ? progressMap[playingEpisode.filePath]
-                  : progressMap[(playingItem as any).filePath]
+                  ? getProgressForPath(progressMap, playingEpisode.filePath)
+                  : getProgressForPath(progressMap, (playingItem as any).filePath)
             }
             onClose={() => {
               document.body.style.overflow = '';
@@ -603,6 +606,7 @@ export default function App() {
             onScanNewShows={scanNewShows}
             scanning={scanning}
             scanStatus={scanStatus}
+            scanProgress={scanProgress}
           />
         </SettingsErrorBoundary>
       )}

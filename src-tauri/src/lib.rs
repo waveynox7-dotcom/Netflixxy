@@ -1,3 +1,4 @@
+pub mod cache_cleaner;
 pub mod discord_rpc;
 pub mod ffmpeg;
 pub mod metadata;
@@ -17,29 +18,37 @@ use std::collections::HashMap;
 use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Mutex;
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalSize, Size, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Position, Size,
+    WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
-use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Power::{
     SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_RMENU;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_MENU, VK_RMENU};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage,
-    KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    BringWindowToTop, CallNextHookEx, DispatchMessageW, GetMessageW, IsIconic,
+    SetForegroundWindow, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage,
+    HWND_NOTOPMOST, HWND_TOPMOST, KBDLLHOOKSTRUCT, MSG, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SW_RESTORE, SW_SHOW, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static MINI_INIT_DATA: Lazy<Mutex<Option<Value>>> = Lazy::new(|| Mutex::new(None));
 static MINI_OPENED_BY: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
+static SAVED_MAIN_BOUNDS: Lazy<Mutex<Option<(i32, i32, u32, u32)>>> = Lazy::new(|| Mutex::new(None));
 static IS_RIGHT_ALT_HELD: AtomicBool = AtomicBool::new(false);
+static IS_MINI_MODE: AtomicBool = AtomicBool::new(false);
+static IS_TRANSITIONING_MINI: AtomicBool = AtomicBool::new(false);
+static MAIN_WAS_MAXIMIZED: AtomicBool = AtomicBool::new(true);
+static MAIN_WAS_FULLSCREEN: AtomicBool = AtomicBool::new(false);
+static LAST_MINI_BOUNDS_SAVE_MS: AtomicI64 = AtomicI64::new(0);
 static IS_QUITTING: AtomicBool = AtomicBool::new(false);
 static POWER_BLOCKER_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LATEST_UPDATE_URL: Lazy<Mutex<Option<(String, String)>>> = Lazy::new(|| Mutex::new(None));
@@ -126,6 +135,11 @@ const BRIDGE_INIT_JS: &str = r#"
     openMiniPlayer: (data) => invoke('mini_open', { data }),
     closeMiniPlayer: (data) => invoke('mini_close', { data }),
     getMiniInitData: () => invoke('mini_get_init_data'),
+    startWindowDrag: () => invoke('window_start_drag'),
+    windowMinimize: () => invoke('window_minimize'),
+    windowToggleMaximize: () => invoke('window_toggle_maximize'),
+    windowClose: () => invoke('window_close'),
+    windowIsMaximized: () => invoke('window_is_maximized'),
     syncVolume: (volData) => invoke('volume_sync', { volData }),
     onVolumeUpdate: (cb) => onEvent('volume:update', cb),
     onMiniCloseResume: (cb) => onEvent('mini:resumeMain', cb),
@@ -166,133 +180,308 @@ fn disable_power_blocker() {
     }
 }
 
+fn bring_window_to_front(win: &WebviewWindow) {
+    let _ = win.unminimize();
+    let _ = win.show();
+    if let Ok(hwnd) = win.hwnd() {
+        let h = hwnd.0 as HWND;
+        if !h.is_null() {
+            unsafe {
+                if IsIconic(h) != 0 {
+                    ShowWindow(h, SW_RESTORE);
+                } else {
+                    ShowWindow(h, SW_SHOW);
+                }
+                // Brief topmost bounce defeats Windows' background focus lock on relaunch.
+                SetWindowPos(
+                    h,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                );
+                SetWindowPos(
+                    h,
+                    HWND_NOTOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                );
+                BringWindowToTop(h);
+                SetForegroundWindow(h);
+            }
+        }
+    }
+    let _ = win.set_focus();
+}
+
 fn create_main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("NetFlixxy")
         .inner_size(1366.0, 850.0)
         .min_inner_size(1024.0, 650.0)
-        .visible(false)
+        .decorations(false)
+        .visible(true)
         .maximized(true)
         .background_color(tauri::window::Color(20, 20, 20, 255))
-        .additional_browser_args("--enable-experimental-web-platform-features")
+        .additional_browser_args("--enable-experimental-web-platform-features --disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling")
         .initialization_script(BRIDGE_INIT_JS);
 
     let win = builder.build().map_err(|e| e.to_string())?;
     let _ = win.maximize();
-    let _ = win.show();
-    let _ = win.set_focus();
+    bring_window_to_front(&win);
 
     let app_handle = app.clone();
-    win.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed = event {
+    let main_clone = win.clone();
+    win.on_window_event(move |event| match event {
+        WindowEvent::Resized(new_size) => {
+            if IS_MINI_MODE.load(Ordering::SeqCst)
+                && !IS_TRANSITIONING_MINI.load(Ordering::SeqCst)
+                && new_size.width >= 240
+            {
+                let target_h = ((new_size.width as f64) * 9.0 / 16.0).round() as u32;
+                if (new_size.height as i32 - target_h as i32).abs() > 2 {
+                    IS_TRANSITIONING_MINI.store(true, Ordering::SeqCst);
+                    let _ = main_clone.set_size(Size::Physical(PhysicalSize {
+                        width: new_size.width,
+                        height: target_h.max(135),
+                    }));
+                    IS_TRANSITIONING_MINI.store(false, Ordering::SeqCst);
+                }
+                save_mini_bounds(&main_clone, false);
+            }
+        }
+        WindowEvent::Moved(_) => {
+            if IS_MINI_MODE.load(Ordering::SeqCst) && !IS_TRANSITIONING_MINI.load(Ordering::SeqCst)
+            {
+                save_mini_bounds(&main_clone, false);
+            }
+        }
+        WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
             if !IS_QUITTING.swap(true, Ordering::SeqCst) {
+                if IS_MINI_MODE.load(Ordering::SeqCst) {
+                    save_mini_bounds(&main_clone, true);
+                }
                 if let Some(mini) = app_handle.get_webview_window("mini") {
                     let _ = mini.destroy();
                 }
-                store::flush_progress_now();
-                discord_rpc::disconnect();
                 disable_power_blocker();
-                stream_server::set_phone_mode(false, 8080);
-                app_handle.exit(0);
-            }
-        }
-    });
-
-    Ok(win)
-}
-
-fn open_mini_player_window(app: &AppHandle, data: Value) -> Result<(), String> {
-    if let Some(existing) = app.get_webview_window("mini") {
-        let _ = existing.destroy();
-    }
-
-    *MINI_INIT_DATA.lock().unwrap() = Some(data);
-    if let Some(main_w) = app.get_webview_window("main") {
-        let _ = main_w.hide();
-    }
-
-    let settings = store::get_settings();
-    let (w, h, x, y) = if let Some(b) = settings.mini_player_bounds {
-        let w = b.width.max(240) as f64;
-        let h = ((w * 9.0 / 16.0).round()).max(135.0);
-        (w, h, Some(b.x), Some(b.y))
-    } else {
-        let w: f64 = 480.0;
-        let h = (w * 9.0 / 16.0).round();
-        (w, h, None, None)
-    };
-
-    let url = WebviewUrl::App("index.html#/mini".into());
-    let mut builder = WebviewWindowBuilder::new(app, "mini", url)
-        .title("NetFlixxy")
-        .inner_size(w, h)
-        .min_inner_size(240.0, 135.0)
-        .decorations(false)
-        .resizable(true)
-        .always_on_top(true)
-        .visible_on_all_workspaces(true)
-        .background_color(tauri::window::Color(0, 0, 0, 255))
-        .additional_browser_args("--enable-experimental-web-platform-features")
-        .initialization_script(BRIDGE_INIT_JS);
-
-    if let (Some(px), Some(py)) = (x, y) {
-        builder = builder.position(px as f64, py as f64);
-    }
-
-    let mini = builder.build().map_err(|e| e.to_string())?;
-
-    let app_handle = app.clone();
-    let mini_clone = mini.clone();
-    mini.on_window_event(move |event| match event {
-        WindowEvent::Resized(new_size) => {
-            let target_h = ((new_size.width as f64) * 9.0 / 16.0).round() as u32;
-            if new_size.height != target_h && new_size.width >= 240 {
-                let _ = mini_clone.set_size(Size::Physical(PhysicalSize {
-                    width: new_size.width,
-                    height: target_h.max(135),
-                }));
-            }
-            save_mini_bounds(&mini_clone);
-        }
-        WindowEvent::Moved(_) => {
-            save_mini_bounds(&mini_clone);
-        }
-        WindowEvent::CloseRequested { .. } => {
-            save_mini_bounds(&mini_clone);
-            if IS_QUITTING.load(Ordering::SeqCst) {
-                return;
-            }
-            let cur_time = MINI_INIT_DATA
-                .lock()
-                .unwrap()
-                .as_ref()
-                .and_then(|d| d.get("currentTime").and_then(|v| v.as_f64()))
-                .unwrap_or(0.0);
-            if let Some(main_w) = app_handle.get_webview_window("main") {
-                let _ = main_w.show();
-                let _ = main_w.set_focus();
-                let _ = main_w.emit(
-                    "mini:resumeMain",
-                    json!({ "currentTime": cur_time, "isPlaying": false }),
-                );
+                // Guaranteed hard-exit watchdog so a stalled flush/COM teardown can never leave a zombie process.
+                std::thread::spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(450));
+                    std::process::exit(0);
+                });
+                let exit_app = app_handle.clone();
+                // Run shutdown cleanup off the GUI event loop.
+                std::thread::spawn(move || {
+                    store::flush_progress_now();
+                    discord_rpc::disconnect();
+                    stream_server::shutdown_phone_mode();
+                    exit_app.exit(0);
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    std::process::exit(0);
+                });
             }
         }
         _ => {}
     });
 
-    Ok(())
+    Ok(win)
 }
 
-fn save_mini_bounds(win: &WebviewWindow) {
-    if let (Ok(pos), Ok(size)) = (win.outer_position(), win.inner_size()) {
-        store::save_settings_patch(json!({
-            "miniPlayerBounds": MiniPlayerBounds {
-                x: pos.x,
-                y: pos.y,
-                width: size.width,
-                height: size.height
+fn enter_mini_mode_on_main(app: &AppHandle, data: Value) {
+    *MINI_INIT_DATA.lock().unwrap() = Some(data);
+    if IS_MINI_MODE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let Some(main_w) = app.get_webview_window("main") else {
+        IS_MINI_MODE.store(false, Ordering::SeqCst);
+        return;
+    };
+
+    let app_c = app.clone();
+    let _ = main_w.run_on_main_thread(move || {
+        let Some(win) = app_c.get_webview_window("main") else {
+            return;
+        };
+        IS_TRANSITIONING_MINI.store(true, Ordering::SeqCst);
+
+        let is_fs = win.is_fullscreen().unwrap_or(false);
+        let is_max = win.is_maximized().unwrap_or(false);
+        MAIN_WAS_FULLSCREEN.store(is_fs, Ordering::SeqCst);
+        MAIN_WAS_MAXIMIZED.store(is_max, Ordering::SeqCst);
+
+        if !is_fs && !is_max {
+            if let (Ok(pos), Ok(size)) = (win.outer_position(), win.inner_size()) {
+                *SAVED_MAIN_BOUNDS.lock().unwrap() = Some((pos.x, pos.y, size.width, size.height));
             }
-        }));
+        }
+
+        if is_fs {
+            let _ = win.set_fullscreen(false);
+        }
+        if is_max {
+            let _ = win.unmaximize();
+        }
+
+        let settings = store::get_settings();
+        let (w, h, x, y) = if let Some(b) = settings.mini_player_bounds {
+            let bw = b.width.max(280);
+            let bh = ((bw as f64) * 9.0 / 16.0).round() as u32;
+            (bw, bh.max(158), Some(b.x), Some(b.y))
+        } else {
+            (448u32, 252u32, None, None)
+        };
+
+        // Wait one frame after exiting fullscreen/maximize before changing decorations and size
+        // so WebView2's D3D11 swap chain does not thrash or drop video frames.
+        let app_step2 = app_c.clone();
+        std::thread::spawn(move || {
+            if is_fs || is_max {
+                std::thread::sleep(std::time::Duration::from_millis(35));
+            }
+            if let Some(w2) = app_step2.get_webview_window("main") {
+                let app_inner = app_step2.clone();
+                let _ = w2.run_on_main_thread(move || {
+                    let Some(win2) = app_inner.get_webview_window("main") else {
+                        IS_TRANSITIONING_MINI.store(false, Ordering::SeqCst);
+                        return;
+                    };
+                    let _ = win2.set_decorations(false);
+                    let _ = win2.set_min_size(Some(Size::Logical(LogicalSize {
+                        width: 280.0,
+                        height: 158.0,
+                    })));
+                    let _ = win2.set_always_on_top(true);
+                    let _ = win2.set_visible_on_all_workspaces(true);
+                    let _ = win2.set_size(Size::Physical(PhysicalSize {
+                        width: w,
+                        height: h,
+                    }));
+                    if let (Some(px), Some(py)) = (x, y) {
+                        let _ = win2.set_position(Position::Physical(PhysicalPosition { x: px, y: py }));
+                    } else if let Ok(Some(mon)) = win2.current_monitor() {
+                        let mw = mon.size().width as i32;
+                        let mh = mon.size().height as i32;
+                        let mp = mon.position();
+                        let px = mp.x + mw - w as i32 - 28;
+                        let py = mp.y + mh - h as i32 - 68;
+                        let _ = win2.set_position(Position::Physical(PhysicalPosition { x: px, y: py }));
+                    }
+                    let _ = win2.show();
+                    let _ = win2.set_focus();
+
+                    std::thread::spawn(|| {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        IS_TRANSITIONING_MINI.store(false, Ordering::SeqCst);
+                    });
+                });
+            } else {
+                IS_TRANSITIONING_MINI.store(false, Ordering::SeqCst);
+            }
+        });
+    });
+}
+
+fn exit_mini_mode_on_main(app: &AppHandle) {
+    if !IS_MINI_MODE.load(Ordering::SeqCst) {
+        return;
+    }
+    let Some(main_w) = app.get_webview_window("main") else {
+        IS_MINI_MODE.store(false, Ordering::SeqCst);
+        return;
+    };
+
+    let app_c = app.clone();
+    let _ = main_w.run_on_main_thread(move || {
+        let Some(win) = app_c.get_webview_window("main") else {
+            return;
+        };
+        if !IS_MINI_MODE.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        IS_TRANSITIONING_MINI.store(true, Ordering::SeqCst);
+        save_mini_bounds(&win, true);
+
+        let _ = win.set_always_on_top(false);
+        let _ = win.set_visible_on_all_workspaces(false);
+
+        // Defer geometry and min-size restoration by one frame so Win32 border recalculation finishes
+        // before resizing/maximizing/entering fullscreen, preventing WebView2 DXGI glitches.
+        let app_step2 = app_c.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(45));
+            if let Some(w2) = app_step2.get_webview_window("main") {
+                let app_inner = app_step2.clone();
+                let _ = w2.run_on_main_thread(move || {
+                    let Some(win2) = app_inner.get_webview_window("main") else {
+                        IS_TRANSITIONING_MINI.store(false, Ordering::SeqCst);
+                        return;
+                    };
+                    let was_fs = MAIN_WAS_FULLSCREEN.load(Ordering::SeqCst);
+                    let was_max = MAIN_WAS_MAXIMIZED.load(Ordering::SeqCst);
+
+                    if was_fs {
+                        let _ = win2.set_fullscreen(true);
+                    } else if was_max {
+                        let _ = win2.maximize();
+                    } else if let Some((px, py, w, h)) = SAVED_MAIN_BOUNDS.lock().unwrap().take() {
+                        let _ = win2.set_size(Size::Physical(PhysicalSize {
+                            width: w.max(1024),
+                            height: h.max(650),
+                        }));
+                        let _ = win2.set_position(Position::Physical(PhysicalPosition { x: px, y: py }));
+                    } else {
+                        let _ = win2.set_size(Size::Logical(LogicalSize {
+                            width: 1366.0,
+                            height: 850.0,
+                        }));
+                    }
+
+                    let _ = win2.set_min_size(Some(Size::Logical(LogicalSize {
+                        width: 1024.0,
+                        height: 650.0,
+                    })));
+                    let _ = win2.unminimize();
+                    let _ = win2.show();
+                    let _ = win2.set_focus();
+
+                    std::thread::spawn(|| {
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        IS_TRANSITIONING_MINI.store(false, Ordering::SeqCst);
+                    });
+                });
+            } else {
+                IS_TRANSITIONING_MINI.store(false, Ordering::SeqCst);
+            }
+        });
+    });
+}
+
+fn save_mini_bounds(win: &WebviewWindow, force: bool) {
+    let now = store::now_millis();
+    let prev = LAST_MINI_BOUNDS_SAVE_MS.load(Ordering::SeqCst);
+    if !force && (now - prev) < 450 {
+        return;
+    }
+    LAST_MINI_BOUNDS_SAVE_MS.store(now, Ordering::SeqCst);
+    if let (Ok(pos), Ok(size)) = (win.outer_position(), win.inner_size()) {
+        if size.width < 240 || size.height < 135 {
+            return;
+        }
+        let bounds = MiniPlayerBounds {
+            x: pos.x,
+            y: pos.y,
+            width: size.width,
+            height: size.height,
+        };
+        tauri::async_runtime::spawn_blocking(move || {
+            store::save_settings_patch(json!({ "miniPlayerBounds": bounds }));
+        });
     }
 }
 
@@ -308,12 +497,14 @@ fn register_mini_shortcut(app: &AppHandle) {
     let app_handle = app.clone();
     let _ = gs.on_shortcut(shortcut.as_str(), move |_app, _sc, event| {
         if event.state == ShortcutState::Pressed {
-            if let Some(mini) = app_handle.get_webview_window("mini") {
-                *MINI_OPENED_BY.lock().unwrap() = None;
-                let _ = mini.emit("mini:requestClose", ());
-            } else if let Some(main_w) = app_handle.get_webview_window("main") {
-                *MINI_OPENED_BY.lock().unwrap() = Some("ctrl_m".to_string());
-                let _ = main_w.emit("mini:toggleGlobal", ());
+            if let Some(main_w) = app_handle.get_webview_window("main") {
+                if IS_MINI_MODE.load(Ordering::SeqCst) {
+                    *MINI_OPENED_BY.lock().unwrap() = None;
+                    let _ = main_w.emit("mini:requestClose", ());
+                } else {
+                    *MINI_OPENED_BY.lock().unwrap() = Some("ctrl_m".to_string());
+                    let _ = main_w.emit("mini:toggleGlobal", ());
+                }
             }
         }
     });
@@ -322,12 +513,15 @@ fn register_mini_shortcut(app: &AppHandle) {
 unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
         let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
-        if kb.vkCode == VK_RMENU as u32 {
+        let is_extended = (kb.flags & 0x01) != 0;
+        let is_right_alt = kb.vkCode == VK_RMENU as u32
+            || (kb.vkCode == VK_MENU as u32 && is_extended);
+        if is_right_alt {
             let msg = wparam as u32;
             if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
                 if !IS_RIGHT_ALT_HELD.swap(true, Ordering::SeqCst) {
                     if let Some(app) = GLOBAL_APP_HANDLE.lock().unwrap().as_ref() {
-                        if app.get_webview_window("mini").is_none() {
+                        if !IS_MINI_MODE.load(Ordering::SeqCst) {
                             *MINI_OPENED_BY.lock().unwrap() = Some("alt".to_string());
                             if let Some(main_w) = app.get_webview_window("main") {
                                 let _ = main_w.emit("mini:toggleGlobal", ());
@@ -348,9 +542,10 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
                 };
                 if opened_by_alt {
                     if let Some(app) = GLOBAL_APP_HANDLE.lock().unwrap().as_ref() {
-                        if let Some(mini) = app.get_webview_window("mini") {
-                            let _ = mini.emit("mini:requestClose", ());
+                        if let Some(main_w) = app.get_webview_window("main") {
+                            let _ = main_w.emit("mini:requestClose", ());
                         }
+                        exit_mini_mode_on_main(app);
                     }
                 }
             }
@@ -375,13 +570,17 @@ fn start_right_alt_hook() {
 // ==================== Tauri Commands ====================
 
 #[tauri::command]
-fn library_get() -> LibraryData {
-    store::get_library()
+async fn library_get() -> LibraryData {
+    tokio::task::spawn_blocking(store::get_library)
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
-fn library_scan_report() -> ScanReport {
-    store::get_scan_report()
+async fn library_scan_report() -> ScanReport {
+    tokio::task::spawn_blocking(store::get_scan_report)
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -402,91 +601,113 @@ async fn library_scan(app: AppHandle, options: Option<Value>) -> LibraryData {
         }
     })
     .await;
-    store::save_library(&result);
-    preview_gen::enqueue_library(&result);
+    let to_save = result.clone();
+    let to_prev = result.clone();
+    let _ = tokio::task::spawn_blocking(move || store::save_library(&to_save)).await;
+    std::thread::spawn(move || preview_gen::enqueue_library(&to_prev));
     result
 }
 
 #[tauri::command]
-fn settings_get() -> Settings {
-    store::get_settings()
+async fn settings_get() -> Settings {
+    tokio::task::spawn_blocking(store::get_settings)
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
-fn settings_save(app: AppHandle, settings: Value) -> Settings {
-    let saved = store::save_settings_patch(settings.clone());
-    register_mini_shortcut(&app);
-    if settings.get("phoneModeEnabled").is_some() {
-        stream_server::set_phone_mode(saved.phone_mode_enabled, saved.phone_mode_port);
-    }
-    if settings.get("discordRpcEnabled").is_some() {
-        discord_rpc::set_enabled(saved.discord_rpc_enabled);
-    }
-    if settings.get("discordClientId").is_some() {
-        discord_rpc::set_client_id(&saved.discord_client_id);
-    }
-    saved
+async fn settings_save(app: AppHandle, settings: Value) -> Settings {
+    tokio::task::spawn_blocking(move || {
+        let saved = store::save_settings_patch(settings.clone());
+        register_mini_shortcut(&app);
+        if settings.get("phoneModeEnabled").is_some() {
+            stream_server::set_phone_mode(saved.phone_mode_enabled, saved.phone_mode_port);
+        }
+        if settings.get("discordRpcEnabled").is_some() {
+            discord_rpc::set_enabled(saved.discord_rpc_enabled);
+        }
+        if settings.get("discordClientId").is_some() {
+            discord_rpc::set_client_id(&saved.discord_client_id);
+        }
+        saved
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]
-fn progress_get(file_path: String) -> Option<ProgressEntry> {
-    store::get_progress(&file_path)
+async fn progress_get(file_path: String) -> Option<ProgressEntry> {
+    tokio::task::spawn_blocking(move || store::get_progress(&file_path))
+        .await
+        .unwrap_or(None)
 }
 
 #[tauri::command]
-fn progress_get_all() -> HashMap<String, ProgressEntry> {
-    store::get_all_progress()
+async fn progress_get_all() -> HashMap<String, ProgressEntry> {
+    tokio::task::spawn_blocking(store::get_all_progress)
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
-fn progress_save(file_path: String, data: ProgressSaveInput) -> ProgressEntry {
-    store::save_progress(&file_path, data)
+async fn progress_save(file_path: String, data: ProgressSaveInput) -> ProgressEntry {
+    tokio::task::spawn_blocking(move || store::save_progress(&file_path, data))
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
-fn watched_get_all() -> Vec<WatchedShow> {
-    store::get_watched_shows()
+async fn watched_get_all() -> Vec<WatchedShow> {
+    tokio::task::spawn_blocking(store::get_watched_shows)
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
-fn watched_save(show_data: Value) -> Option<WatchedShow> {
-    store::save_watched_show(show_data)
+async fn watched_save(show_data: Value) -> Option<WatchedShow> {
+    tokio::task::spawn_blocking(move || store::save_watched_show(show_data))
+        .await
+        .unwrap_or(None)
 }
 
 #[tauri::command]
-fn watched_set_rating(id: String, rating: Value) -> Option<WatchedShow> {
-    store::set_watched_rating(&id, rating)
+async fn watched_set_rating(id: String, rating: Value) -> Option<WatchedShow> {
+    tokio::task::spawn_blocking(move || store::set_watched_rating(&id, rating))
+        .await
+        .unwrap_or(None)
 }
 
 #[tauri::command]
-fn watched_remove(id: String) -> Vec<WatchedShow> {
-    store::remove_watched_show(&id)
+async fn watched_remove(id: String) -> Vec<WatchedShow> {
+    tokio::task::spawn_blocking(move || store::remove_watched_show(&id))
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
-fn player_external(file_path: String) -> bool {
-    let settings = store::get_settings();
-    let mut player = if settings.external_player_path.trim().is_empty() {
-        "vlc".to_string()
-    } else {
-        settings.external_player_path
-    };
-    if player.eq_ignore_ascii_case("vlc") {
-        for cand in [
-            r"C:\Program Files\VideoLAN\VLC\vlc.exe",
-            r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe",
-        ] {
-            if Path::new(cand).exists() {
-                player = cand.to_string();
-                break;
+async fn player_external(file_path: String) -> bool {
+    tokio::task::spawn_blocking(move || {
+        let settings = store::get_settings();
+        let mut player = if settings.external_player_path.trim().is_empty() {
+            "vlc".to_string()
+        } else {
+            settings.external_player_path
+        };
+        if player.eq_ignore_ascii_case("vlc") {
+            for cand in [
+                r"C:\Program Files\VideoLAN\VLC\vlc.exe",
+                r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe",
+            ] {
+                if Path::new(cand).exists() {
+                    player = cand.to_string();
+                    break;
+                }
             }
         }
-    }
-    let start_arg = store::get_progress(&file_path)
-        .filter(|p| p.current_time > 5.0 && !p.completed)
-        .map(|p| format!("--start-time={}", p.current_time.floor() as i64));
+        let start_arg = store::get_progress(&file_path)
+            .filter(|p| p.current_time > 5.0 && !p.completed)
+            .map(|p| format!("--start-time={}", p.current_time.floor() as i64));
 
-    std::thread::spawn(move || {
         let mut cmd = std::process::Command::new(&player);
         cmd.arg(&file_path);
         if let Some(ref sa) = start_arg {
@@ -499,8 +720,10 @@ fn player_external(file_path: String) -> bool {
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn();
         }
-    });
-    true
+        true
+    })
+    .await
+    .unwrap_or(false)
 }
 
 #[tauri::command]
@@ -525,68 +748,82 @@ async fn dialog_open_subtitle_file(app: AppHandle) -> Value {
 }
 
 #[tauri::command]
-fn subtitles_get_pref(media_key: String) -> Option<Value> {
-    store::get_subtitle_pref(&media_key)
+async fn subtitles_get_pref(media_key: String) -> Option<Value> {
+    tokio::task::spawn_blocking(move || store::get_subtitle_pref(&media_key))
+        .await
+        .unwrap_or(None)
 }
 
 #[tauri::command]
-fn subtitles_save_pref(media_key: String, pref: Value) -> Option<Value> {
-    store::save_subtitle_pref(&media_key, pref)
+async fn subtitles_save_pref(media_key: String, pref: Value) -> Option<Value> {
+    tokio::task::spawn_blocking(move || store::save_subtitle_pref(&media_key, pref))
+        .await
+        .unwrap_or(None)
 }
 
 #[tauri::command]
-fn subtitles_get_custom_files(file_path: String) -> Vec<String> {
-    store::get_custom_subtitles(&file_path)
+async fn subtitles_get_custom_files(file_path: String) -> Vec<String> {
+    tokio::task::spawn_blocking(move || store::get_custom_subtitles(&file_path))
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
-fn subtitles_save_custom_files(file_path: String, paths: Vec<String>) -> Vec<String> {
-    store::save_custom_subtitles(&file_path, paths)
+async fn subtitles_save_custom_files(file_path: String, paths: Vec<String>) -> Vec<String> {
+    tokio::task::spawn_blocking(move || store::save_custom_subtitles(&file_path, paths))
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
-fn preview_has_frames(video_id: String) -> bool {
-    preview_gen::has_preview_frames(&video_id)
+async fn preview_has_frames(video_id: String) -> bool {
+    tokio::task::spawn_blocking(move || preview_gen::has_preview_frames(&video_id))
+        .await
+        .unwrap_or(false)
 }
 
 #[tauri::command]
-fn player_playback_status(status: String) -> bool {
-    if status == "playing" {
-        enable_power_blocker();
-        thumbnails::pause_thumbnails();
-        preview_gen::pause_for_playback();
-    } else {
-        thumbnails::resume_thumbnails();
-        preview_gen::resume_after_playback();
-    }
-    true
-}
-
-#[tauri::command]
-fn mini_open(app: AppHandle, data: Value) -> Result<bool, String> {
-    {
-        let mut g = MINI_OPENED_BY.lock().unwrap();
-        if g.as_deref() != Some("alt") {
-            *g = Some("ctrl_m".to_string());
+async fn player_playback_status(status: String) -> bool {
+    tokio::task::spawn_blocking(move || {
+        if status == "playing" {
+            enable_power_blocker();
+            thumbnails::pause_thumbnails();
+            preview_gen::pause_for_playback();
+        } else {
+            thumbnails::resume_thumbnails();
+            preview_gen::resume_after_playback();
+            if status == "stopped" {
+                cache_cleaner::schedule_post_playback_cleanup();
+            }
         }
+        true
+    })
+    .await
+    .unwrap_or(true)
+}
+
+#[tauri::command]
+async fn mini_open(app: AppHandle, data: Value) -> Result<bool, String> {
+    let opened_alt = { MINI_OPENED_BY.lock().unwrap().as_deref() == Some("alt") };
+    if opened_alt && !IS_RIGHT_ALT_HELD.load(Ordering::SeqCst) {
+        *MINI_OPENED_BY.lock().unwrap() = None;
+        if let Some(main_w) = app.get_webview_window("main") {
+            let _ = main_w.emit("mini:requestClose", ());
+        }
+        return Ok(false);
     }
-    open_mini_player_window(&app, data)?;
+    if !opened_alt {
+        *MINI_OPENED_BY.lock().unwrap() = Some("ctrl_m".to_string());
+    }
+    enter_mini_mode_on_main(&app, data);
     Ok(true)
 }
 
 #[tauri::command]
-fn mini_close(app: AppHandle, data: Value) -> bool {
+async fn mini_close(app: AppHandle, _data: Value) -> bool {
     *MINI_OPENED_BY.lock().unwrap() = None;
     IS_RIGHT_ALT_HELD.store(false, Ordering::SeqCst);
-    if let Some(mini) = app.get_webview_window("mini") {
-        save_mini_bounds(&mini);
-        let _ = mini.destroy();
-    }
-    if let Some(main_w) = app.get_webview_window("main") {
-        let _ = main_w.show();
-        let _ = main_w.set_focus();
-        let _ = main_w.emit("mini:resumeMain", data);
-    }
+    exit_mini_mode_on_main(&app);
     true
 }
 
@@ -596,7 +833,38 @@ fn mini_get_init_data() -> Option<Value> {
 }
 
 #[tauri::command]
-fn volume_sync(window: WebviewWindow, app: AppHandle, vol_data: Value) -> bool {
+fn window_start_drag(window: WebviewWindow) -> bool {
+    window.start_dragging().is_ok()
+}
+
+#[tauri::command]
+fn window_minimize(window: WebviewWindow) -> bool {
+    window.minimize().is_ok()
+}
+
+#[tauri::command]
+fn window_toggle_maximize(window: WebviewWindow) -> bool {
+    if window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+        false
+    } else {
+        let _ = window.maximize();
+        true
+    }
+}
+
+#[tauri::command]
+fn window_close(window: WebviewWindow) -> bool {
+    window.close().is_ok()
+}
+
+#[tauri::command]
+fn window_is_maximized(window: WebviewWindow) -> bool {
+    window.is_maximized().unwrap_or(false)
+}
+
+#[tauri::command]
+async fn volume_sync(window: WebviewWindow, app: AppHandle, vol_data: Value) -> bool {
     let sender_label = window.label().to_string();
     if sender_label != "main" {
         if let Some(w) = app.get_webview_window("main") {
@@ -609,21 +877,24 @@ fn volume_sync(window: WebviewWindow, app: AppHandle, vol_data: Value) -> bool {
         }
     }
     if let Some(vol) = vol_data.get("volume").and_then(|v| v.as_f64()) {
-        let curr = store::get_settings();
         let muted = vol_data
             .get("isMuted")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let last_nz = if vol > 0.0 {
-            vol
-        } else {
-            curr.last_non_zero_volume
-        };
-        store::save_settings_patch(json!({
-            "volume": vol,
-            "isMuted": muted,
-            "lastNonZeroVolume": last_nz
-        }));
+        let _ = tokio::task::spawn_blocking(move || {
+            let curr = store::get_settings();
+            let last_nz = if vol > 0.0 {
+                vol
+            } else {
+                curr.last_non_zero_volume
+            };
+            store::save_settings_patch(json!({
+                "volume": vol,
+                "isMuted": muted,
+                "lastNonZeroVolume": last_nz
+            }));
+        })
+        .await;
     }
     true
 }
@@ -751,19 +1022,27 @@ fn updater_install(app: AppHandle) {
 }
 
 #[tauri::command]
-fn phone_mode_get_status() -> PhoneModeStatus {
-    stream_server::get_phone_mode_status()
+async fn phone_mode_get_status() -> PhoneModeStatus {
+    tokio::task::spawn_blocking(stream_server::get_phone_mode_status)
+        .await
+        .unwrap_or_else(|_| stream_server::get_phone_mode_status())
 }
 
 #[tauri::command]
-fn phone_mode_refresh() -> PhoneModeStatus {
-    stream_server::get_phone_mode_status()
+async fn phone_mode_refresh() -> PhoneModeStatus {
+    tokio::task::spawn_blocking(stream_server::get_phone_mode_status)
+        .await
+        .unwrap_or_else(|_| stream_server::get_phone_mode_status())
 }
 
 #[tauri::command]
-fn phone_mode_toggle(enabled: bool) -> PhoneModeStatus {
-    let settings = store::save_settings_patch(json!({ "phoneModeEnabled": enabled }));
-    let status = stream_server::set_phone_mode(enabled, settings.phone_mode_port);
+async fn phone_mode_toggle(enabled: bool) -> PhoneModeStatus {
+    let status = tokio::task::spawn_blocking(move || {
+        let settings = store::save_settings_patch(json!({ "phoneModeEnabled": enabled }));
+        stream_server::set_phone_mode(enabled, settings.phone_mode_port)
+    })
+    .await
+    .unwrap_or_else(|_| stream_server::get_phone_mode_status());
     if enabled {
         enable_power_blocker();
     }
@@ -771,27 +1050,31 @@ fn phone_mode_toggle(enabled: bool) -> PhoneModeStatus {
 }
 
 #[tauri::command]
-fn phone_mode_update_config(data: Value) -> PhoneModeStatus {
-    let mut patch = serde_json::Map::new();
-    if let Some(ip) = data.get("customIp").and_then(|v| v.as_str()) {
-        patch.insert(
-            "phoneModeCustomIp".to_string(),
-            Value::from(ip.trim().to_string()),
-        );
-    }
-    if let Some(pin) = data.get("pin").and_then(|v| v.as_str()) {
-        patch.insert("phoneModePin".to_string(), Value::from(pin.trim().to_string()));
-    }
-    if !patch.is_empty() {
-        store::save_settings_patch(Value::Object(patch));
-    }
-    let cur = stream_server::get_phone_mode_status();
-    if cur.enabled {
-        stream_server::set_phone_mode(false, cur.port);
-        stream_server::set_phone_mode(true, cur.port)
-    } else {
-        cur
-    }
+async fn phone_mode_update_config(data: Value) -> PhoneModeStatus {
+    tokio::task::spawn_blocking(move || {
+        let mut patch = serde_json::Map::new();
+        if let Some(ip) = data.get("customIp").and_then(|v| v.as_str()) {
+            patch.insert(
+                "phoneModeCustomIp".to_string(),
+                Value::from(ip.trim().to_string()),
+            );
+        }
+        if let Some(pin) = data.get("pin").and_then(|v| v.as_str()) {
+            patch.insert("phoneModePin".to_string(), Value::from(pin.trim().to_string()));
+        }
+        if !patch.is_empty() {
+            store::save_settings_patch(Value::Object(patch));
+        }
+        let cur = stream_server::get_phone_mode_status();
+        if cur.enabled {
+            stream_server::set_phone_mode(false, cur.port);
+            stream_server::set_phone_mode(true, cur.port)
+        } else {
+            cur
+        }
+    })
+    .await
+    .unwrap_or_else(|_| stream_server::get_phone_mode_status())
 }
 
 #[tauri::command]
@@ -805,20 +1088,36 @@ async fn discord_set_browsing(data: Option<Value>) {
 }
 
 #[tauri::command]
-fn discord_clear_presence() {
-    discord_rpc::clear_activity();
+async fn discord_clear_presence() {
+    let _ = tokio::task::spawn_blocking(discord_rpc::clear_activity).await;
 }
 
 pub fn run() {
-    preview_gen::clean_old_preview_cache();
+    cache_cleaner::start_background_cleaner();
+    std::thread::spawn(preview_gen::clean_old_preview_cache);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(main_w) = app.get_webview_window("main") {
-                let _ = main_w.unminimize();
-                let _ = main_w.show();
-                let _ = main_w.set_focus();
+            if IS_QUITTING.load(Ordering::SeqCst) {
+                if let Ok(exe) = std::env::current_exe() {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                        let _ = std::process::Command::new(exe).spawn();
+                    });
+                }
+                return;
             }
+            if let Some(main_w) = app.get_webview_window("main") {
+                let valid_hwnd = main_w.hwnd().map(|h| !h.0.is_null()).unwrap_or(false);
+                if valid_hwnd {
+                    if IS_MINI_MODE.load(Ordering::SeqCst) {
+                        exit_mini_mode_on_main(app);
+                    }
+                    bring_window_to_front(&main_w);
+                    return;
+                }
+            }
+            let _ = create_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -847,6 +1146,11 @@ pub fn run() {
             mini_open,
             mini_close,
             mini_get_init_data,
+            window_start_drag,
+            window_minimize,
+            window_toggle_maximize,
+            window_close,
+            window_is_maximized,
             volume_sync,
             updater_version,
             updater_check,
@@ -906,12 +1210,40 @@ pub fn run() {
             register_mini_shortcut(&handle);
             start_right_alt_hook();
 
-            // Background preview frame generation queue
-            let lib = store::get_library();
-            preview_gen::enqueue_library(&lib);
+            // Background preview frame generation queue (off main UI thread)
+            std::thread::spawn(|| {
+                let lib = store::get_library();
+                preview_gen::enqueue_library(&lib);
+            });
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running NetFlixxy");
+        .build(tauri::generate_context!())
+        .expect("error while building NetFlixxy")
+        .run(|app_handle, event| match event {
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed,
+                ..
+            } if label == "main" => {
+                if !IS_QUITTING.swap(true, Ordering::SeqCst) {
+                    disable_power_blocker();
+                    std::thread::spawn(|| {
+                        std::thread::sleep(std::time::Duration::from_millis(350));
+                        std::process::exit(0);
+                    });
+                    let exit_app = app_handle.clone();
+                    std::thread::spawn(move || {
+                        store::flush_progress_now();
+                        discord_rpc::disconnect();
+                        stream_server::shutdown_phone_mode();
+                        exit_app.exit(0);
+                    });
+                }
+            }
+            tauri::RunEvent::Exit => {
+                std::process::exit(0);
+            }
+            _ => {}
+        });
 }

@@ -295,7 +295,7 @@ class DiscordRPC {
     const appIconUrl = await this.getAppIconUrl();
 
     this.setActivity({
-      type: 3, // WATCHING
+      type: 0, // PLAYING (shows app icon badge in VC sidebar)
       details: 'Browsing Library',
       state: statsStr,
       timestamps: {
@@ -357,7 +357,7 @@ class DiscordRPC {
     ]);
 
     this.setActivity({
-      type: 3, // WATCHING (renders live timeline progress bar on Discord)
+      type: 0, // PLAYING (shows app icon badge in VC sidebar)
       details,
       state,
       timestamps,

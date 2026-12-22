@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Save, FileText, CheckCircle, AlertTriangle, Copy, Check, RefreshCw, Download, Smartphone, Wifi, Tv } from 'lucide-react';
 import { Settings, ScanReport } from '../types/media';
+import type { ScanProgressState } from '../hooks/useLibrary';
 
 interface SettingsModalProps {
   settings: Settings | null;
@@ -10,6 +11,7 @@ interface SettingsModalProps {
   onScanNewShows?: () => Promise<void> | void;
   scanning?: boolean;
   scanStatus?: string;
+  scanProgress?: ScanProgressState | null;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -19,7 +21,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onRescanCurrent,
   onScanNewShows,
   scanning = false,
-  scanStatus = ''
+  scanStatus = '',
+  scanProgress = null
 }) => {
   const [activeTab, setActiveTab] = useState<'settings' | 'report'>('settings');
   const [movieDirs, setMovieDirs] = useState<string>(
@@ -372,8 +375,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         zIndex: 9999,
         position: 'fixed',
         inset: 0,
-        backgroundColor: 'rgba(0, 0, 0, 0.75)',
-        backdropFilter: 'blur(8px)',
+        backgroundColor: 'rgba(0, 0, 0, 0.78)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center'
@@ -439,8 +441,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
           <button
+            className="nfx-icon-btn"
             onClick={onClose}
-            style={{ background: 'none', border: 'none', color: '#aaa', cursor: 'pointer', padding: '4px' }}
+            style={{ background: 'none', border: 'none', color: '#aaa', cursor: 'pointer', padding: '4px', display: 'flex', alignItems: 'center' }}
           >
             <X size={22} />
           </button>
@@ -590,24 +593,83 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
-              {/* Live Scanning Status / Progress indicator */}
-              {scanning && (
-                <div style={{
-                  marginTop: '12px',
-                  padding: '10px 14px',
-                  background: '#242424',
-                  borderRadius: '4px',
-                  border: '1px solid #e50914',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '10px'
-                }}>
-                  <RefreshCw size={14} style={{ animation: 'spin 1s linear infinite', color: '#e50914', flexShrink: 0 }} />
-                  <span style={{ fontSize: '12px', color: '#eee', wordBreak: 'break-all' }}>
-                    {scanStatus || 'Scanning files... please wait'}
-                  </span>
-                </div>
-              )}
+              {/* Cute Animated Live Scanning Progress Bar */}
+              {(scanning || scanProgress) && (() => {
+                const pct = Math.max(0, Math.min(100, scanProgress?.percent ?? 6));
+                const phase = scanProgress?.phase || 'discovering';
+                const isDone = !scanning && pct >= 100;
+                const phaseTitle =
+                  phase === 'complete' || isDone
+                    ? 'All caught up!'
+                    : phase === 'discovering'
+                      ? 'Peeking into folders...'
+                      : phase === 'fetching_details'
+                        ? 'Grabbing posters & info...'
+                        : phase === 'fetching_episodes'
+                          ? 'Syncing episode details...'
+                          : phase === 'scanning_anime'
+                            ? 'Scanning anime...'
+                            : 'Scanning shows...';
+                const fileDisplay = scanProgress?.currentFile || scanStatus || 'Scanning files...';
+
+                return (
+                  <div className="cute-scan-card" style={{ marginTop: '14px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', marginBottom: '10px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '9px', minWidth: 0 }}>
+                        <span className={isDone ? 'cute-scan-done-pop' : 'cute-scan-bounce'} style={{ fontSize: '18px', lineHeight: 1 }}>
+                          {isDone ? '✨' : '🍿'}
+                        </span>
+                        <span style={{ fontSize: '13px', fontWeight: 700, color: '#fff', letterSpacing: '0.01em' }}>
+                          {phaseTitle}
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                        {typeof scanProgress?.count === 'number' && typeof scanProgress?.total === 'number' && scanProgress.total > 0 && (
+                          <span style={{ fontSize: '11px', color: '#aaa', fontWeight: 600 }}>
+                            {scanProgress.count} / {scanProgress.total}
+                          </span>
+                        )}
+                        <span
+                          style={{
+                            fontSize: '11px',
+                            fontWeight: 800,
+                            color: isDone ? '#46d369' : '#fff',
+                            background: isDone ? 'rgba(70, 211, 105, 0.18)' : 'rgba(229, 9, 20, 0.25)',
+                            border: `1px solid ${isDone ? 'rgba(70, 211, 105, 0.5)' : 'rgba(229, 9, 20, 0.6)'}`,
+                            padding: '2px 8px',
+                            borderRadius: '999px'
+                          }}
+                        >
+                          {pct}%
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="cute-scan-track">
+                      <div
+                        className={`cute-scan-fill ${isDone ? 'is-complete' : ''}`}
+                        style={{ width: `${pct}%` }}
+                      >
+                        {!isDone && <span className="cute-scan-sparkle" />}
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        marginTop: '8px',
+                        fontSize: '11.5px',
+                        color: '#b3b3b3',
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis'
+                      }}
+                      title={fileDisplay}
+                    >
+                      {fileDisplay}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Thumbnail Cache Dir */}

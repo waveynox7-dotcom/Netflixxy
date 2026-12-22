@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Semaphore};
 use tokio_util::io::ReaderStream;
 
 const HLS_MIN_JS: &[u8] = include_bytes!("../assets/hls.min.js");
@@ -50,6 +50,7 @@ static ACTIVE_LIVE_JOBS: Lazy<Mutex<HashMap<String, ActiveJob>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 static ACTIVE_PREFETCH_JOBS: Lazy<Mutex<HashMap<String, ActiveJob>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+static HLS_TRANSCODE_SEM: Lazy<Semaphore> = Lazy::new(|| Semaphore::new(1));
 static ACTIVE_PREWARM_SUB_PID: Lazy<Mutex<Option<(String, u32)>>> = Lazy::new(|| Mutex::new(None));
 
 static PHONE_MODE_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -291,6 +292,15 @@ pub fn set_phone_mode(enabled: bool, port: u16) -> PhoneModeStatus {
     }
 
     get_phone_mode_status()
+}
+
+pub fn shutdown_phone_mode() {
+    PHONE_MODE_ENABLED.store(false, Ordering::SeqCst);
+    if let Ok(mut guard) = PHONE_SHUTDOWN.lock() {
+        if let Some(tx) = guard.take() {
+            let _ = tx.send(());
+        }
+    }
 }
 
 pub fn start_stream_server(port: u16) {
@@ -999,35 +1009,43 @@ async fn handle_thumb(Query(q): Query<HashMap<String, String>>) -> Response {
     let mut thumb_path = resolved.clone();
 
     if [".mp4", ".mkv", ".avi", ".webm", ".mov"].contains(&ext.as_str()) {
-        let lib = store::get_library();
-        if let Some(m) = lib
-            .movies
-            .iter()
-            .find(|m| m.file_path == resolved)
-            .and_then(|m| m.poster.as_ref())
-            .filter(|p| Path::new(p).exists())
+        let (sz, mt) = fs::metadata(&resolved)
+            .map(|m| {
+                let mt = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs_f64() * 1000.0)
+                    .unwrap_or(0.0);
+                (m.len(), mt)
+            })
+            .unwrap_or((0, 0.0));
+
+        // Fast cached thumb lookup before cloning the library or invoking ffmpeg.
+        let cached_fp = resolved.clone();
+        if let Ok(Some(cached_path)) = tokio::task::spawn_blocking(move || {
+            thumbnails::get_cached_thumbnail_sync(&cached_fp, sz, mt)
+        })
+        .await
         {
-            thumb_path = m.clone();
+            thumb_path = cached_path;
         } else {
-            let series_match = lib.series.iter().chain(lib.anime.iter()).find(|s| {
+            let lib = store::get_library();
+            if let Some(m) = lib
+                .movies
+                .iter()
+                .find(|m| m.file_path == resolved)
+                .and_then(|m| m.poster.as_ref())
+                .filter(|p| Path::new(p).exists())
+            {
+                thumb_path = m.clone();
+            } else if let Some(gen_p) = thumbnails::generate_thumbnail(&resolved, sz, mt).await {
+                thumb_path = gen_p;
+            } else if let Some(s) = lib.series.iter().chain(lib.anime.iter()).find(|s| {
                 s.seasons
                     .values()
                     .any(|eps| eps.iter().any(|ep| ep.file_path == resolved))
-            });
-            let (sz, mt) = fs::metadata(&resolved)
-                .map(|m| {
-                    let mt = m
-                        .modified()
-                        .ok()
-                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs_f64() * 1000.0)
-                        .unwrap_or(0.0);
-                    (m.len(), mt)
-                })
-                .unwrap_or((0, 0.0));
-            if let Some(gen_p) = thumbnails::generate_thumbnail(&resolved, sz, mt).await {
-                thumb_path = gen_p;
-            } else if let Some(s) = series_match {
+            }) {
                 if let Some(bd) = s.backdrop.as_ref().filter(|p| Path::new(p).exists()) {
                     thumb_path = bd.clone();
                 } else if let Some(ps) = s.poster.as_ref().filter(|p| Path::new(p).exists()) {
@@ -1601,11 +1619,24 @@ async fn transcode_segment(
     }
 
     if !is_prefetch {
-        let kill_pf = ACTIVE_PREFETCH_JOBS
-            .lock()
-            .unwrap()
-            .remove(player_key)
-            .map(|j| j.pid);
+        // Keep sequential/nearby prefetch work alive instead of killing an almost-finished segment.
+        let kill_pf = {
+            let mut g = ACTIVE_PREFETCH_JOBS.lock().unwrap();
+            if let Some(cur) = g.get(player_key) {
+                let nearby = cur.target_file == target_file
+                    && cur.audio_index == audio_index
+                    && (cur.start - start).abs() <= 40.0;
+                if !nearby {
+                    let pid = cur.pid;
+                    g.remove(player_key);
+                    Some(pid)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
         if let Some(pid) = kill_pf {
             kill_pid(pid);
         }
@@ -1616,7 +1647,7 @@ async fn transcode_segment(
                 let is_seq = cur.target_file == target_file
                     && cur.audio_index == audio_index
                     && start > cur.start
-                    && (start - cur.start) <= 18.0;
+                    && (start - cur.start) <= 32.0;
                 if !is_seq {
                     let pid = cur.pid;
                     g.remove(player_key);
@@ -1637,7 +1668,7 @@ async fn transcode_segment(
             if let Some(cur) = g.get(player_key) {
                 let far = cur.target_file != target_file
                     || cur.audio_index != audio_index
-                    || (start - cur.start).abs() > 8.0;
+                    || (start - cur.start).abs() > 14.0;
                 if far {
                     let pid = cur.pid;
                     g.remove(player_key);
@@ -1666,6 +1697,12 @@ async fn transcode_segment(
     let pk = player_key.to_string();
     let tf = target_file.to_string();
     tauri::async_runtime::spawn(async move {
+        let _permit = HLS_TRANSCODE_SEM.acquire().await;
+        if seg_path.exists() && done_marker.exists() {
+            PENDING_SEG_WAITERS.lock().await.remove(&seg_key);
+            let _ = tx.send(Ok(seg_path.to_string_lossy().to_string()));
+            return;
+        }
         let details = get_media_details(&tf).await;
         let v_codec = details.v_codec.to_lowercase();
         let is_h264 = matches!(v_codec.as_str(), "h264" | "avc" | "avc1");
@@ -1688,7 +1725,7 @@ async fn transcode_segment(
                 "-c:a".into(),
                 "aac".into(),
                 "-b:a".into(),
-                "192k".into(),
+                "160k".into(),
                 "-ac".into(),
                 "2".into(),
             ]
@@ -1719,17 +1756,20 @@ async fn transcode_segment(
         if is_h264 {
             args.extend(["-c:v".into(), "copy".into()]);
         } else {
+            // Avoid -tune zerolatency so x264 uses multi-frame parallel threading (~35% faster on 10-bit HEVC).
             args.extend([
                 "-c:v".into(),
                 "libx264".into(),
                 "-preset".into(),
                 "ultrafast".into(),
-                "-tune".into(),
-                "zerolatency".into(),
                 "-pix_fmt".into(),
                 "yuv420p".into(),
                 "-crf".into(),
-                "22".into(),
+                "23".into(),
+                "-g".into(),
+                "48".into(),
+                "-sc_threshold".into(),
+                "0".into(),
                 "-threads".into(),
                 "0".into(),
             ]);
@@ -1807,7 +1847,7 @@ async fn transcode_segment(
         if ok && !is_prefetch {
             let next_start = start + dur;
             tauri::async_runtime::spawn(async move {
-                prefetch_segments(pk, tf, audio_index, next_start, 4).await;
+                prefetch_segments(pk, tf, audio_index, next_start, 5).await;
             });
         }
     });
@@ -1832,7 +1872,7 @@ fn prefetch_segments(
             let seg_dur = if next_start == 0.0 {
                 details.duration.min(3.0)
             } else {
-                6.0
+                10.0
             };
             let next_dur = (seg_dur.min(details.duration - next_start) * 1000.0).round() / 1000.0;
             if next_dur <= 0.1 {
@@ -1877,12 +1917,12 @@ async fn handle_hls_playlist(Query(q): Query<HashMap<String, String>>) -> Respon
     segments.push((0.0, first_dur));
     cur += first_dur;
     while cur < duration {
-        let dur = (duration - cur).min(6.0);
+        let dur = (duration - cur).min(10.0);
         segments.push((cur, dur));
         cur += dur;
     }
 
-    let mut m3u8 = String::from("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:7\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n");
+    let mut m3u8 = String::from("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:11\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n");
     for (s, d) in segments {
         m3u8.push_str(&format!("#EXTINF:{:.3},\n", d));
         m3u8.push_str(&format!(
@@ -1989,7 +2029,7 @@ async fn serve_range_file(target_file: &str, headers: &HeaderMap) -> Response {
                 return (StatusCode::INTERNAL_SERVER_ERROR, "Seek error").into_response();
             }
             let limited = file.take(len);
-            let stream = ReaderStream::with_capacity(limited, 256 * 1024);
+            let stream = ReaderStream::with_capacity(limited, 512 * 1024);
             let body = Body::from_stream(stream);
             return Response::builder()
                 .status(StatusCode::PARTIAL_CONTENT)
@@ -2002,7 +2042,7 @@ async fn serve_range_file(target_file: &str, headers: &HeaderMap) -> Response {
         }
     }
 
-    let stream = ReaderStream::with_capacity(file, 256 * 1024);
+    let stream = ReaderStream::with_capacity(file, 512 * 1024);
     let body = Body::from_stream(stream);
     Response::builder()
         .status(StatusCode::OK)

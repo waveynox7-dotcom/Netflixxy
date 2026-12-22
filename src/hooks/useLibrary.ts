@@ -1,6 +1,14 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { LibraryData, WatchProgress, Settings, SeriesItem, WatchedShowItem } from '../types/media';
-import { getAllSeriesEpisodes, isSeriesFullyWatched } from '../utils/progress';
+import { getAllSeriesEpisodes, isSeriesFullyWatched, getProgressForPath } from '../utils/progress';
+
+export interface ScanProgressState {
+  percent: number;
+  phase: string;
+  currentFile: string;
+  count?: number;
+  total?: number;
+}
 
 const isElectron = typeof window !== 'undefined' && 'electronAPI' in window;
 
@@ -11,6 +19,8 @@ export function useLibrary() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanStatus, setScanStatus] = useState<string>('');
+  const [scanProgress, setScanProgress] = useState<ScanProgressState | null>(null);
+  const scanClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [loading, setLoading] = useState(true);
 
   // Load initial data
@@ -63,7 +73,7 @@ export function useLibrary() {
         const alreadyInWatched = currentWatched.some(
           (w) => w.id === movie.id || (w.title && w.title.toLowerCase() === movie.title?.toLowerCase())
         );
-        const p = prog?.[movie.filePath];
+        const p = getProgressForPath(prog, movie.filePath);
         const isMovieDone = p && (p.completed || p.percentage >= 88 || (p.duration > 0 && p.currentTime / p.duration >= 0.88) || (p.duration > 300 && p.duration - p.currentTime <= 180));
         if (!alreadyInWatched && isMovieDone) {
           await (window as any).electronAPI.saveWatchedShow({
@@ -102,20 +112,45 @@ export function useLibrary() {
 
   const rescan = useCallback(async (options?: { showsOnly?: boolean; type?: 'all' | 'shows' }) => {
     if (!isElectron || scanning) return;
+    if (scanClearTimerRef.current) {
+      clearTimeout(scanClearTimerRef.current);
+      scanClearTimerRef.current = null;
+    }
     setScanning(true);
     const isShows = Boolean(options && (options.showsOnly || options.type === 'shows'));
-    setScanStatus(isShows ? 'Scanning for new shows...' : 'Starting full library scan...');
+    const initMsg = isShows ? 'Checking for new shows...' : 'Starting full library scan...';
+    setScanStatus(initMsg);
+    setScanProgress({
+      percent: 4,
+      phase: 'discovering',
+      currentFile: initMsg
+    });
 
     try {
       const result = await (window as any).electronAPI.scanLibrary(options);
       setLibrary(result);
       const updatedProg = await (window as any).electronAPI.getAllProgress();
       setProgressMap(updatedProg);
+      setScanProgress((prev) => ({
+        percent: 100,
+        phase: 'complete',
+        currentFile:
+          prev?.phase === 'complete' && prev.currentFile
+            ? prev.currentFile
+            : isShows
+              ? 'New shows scan complete!'
+              : 'Library scan complete!',
+        count: prev?.count,
+        total: prev?.total
+      }));
     } catch (err) {
       console.error('Scan error:', err);
     } finally {
       setScanning(false);
-      setScanStatus('');
+      scanClearTimerRef.current = setTimeout(() => {
+        setScanStatus('');
+        setScanProgress(null);
+      }, 1400);
     }
   }, [scanning]);
 
@@ -129,6 +164,19 @@ export function useLibrary() {
     if (isElectron) {
       const unsubscribe = (window as any).electronAPI.onScanProgress((prog: any) => {
         setScanStatus(`${prog.phase || 'Scanning'}: ${prog.currentFile || ''}`);
+        setScanProgress((prev) => {
+          const nextPct =
+            typeof prog.percent === 'number'
+              ? Math.max(prev?.percent ?? 0, Math.min(100, prog.percent))
+              : Math.min(95, (prev?.percent ?? 4) + 2);
+          return {
+            percent: nextPct,
+            phase: prog.phase || 'scanning',
+            currentFile: prog.currentFile || '',
+            count: typeof prog.count === 'number' ? prog.count : prev?.count,
+            total: typeof prog.total === 'number' ? prog.total : prev?.total
+          };
+        });
       });
 
       let unsubProgress: (() => void) | undefined;
@@ -304,6 +352,7 @@ export function useLibrary() {
     settings,
     scanning,
     scanStatus,
+    scanProgress,
     loading,
     rescan,
     scanNewShows,

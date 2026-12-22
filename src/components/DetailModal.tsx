@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { X, Play, Clock, Folder, Check, Star } from 'lucide-react';
 import { MediaItem, SeriesItem, EpisodeItem, WatchProgress } from '../types/media';
-import { getSeriesResumeEpisode } from '../utils/progress';
+import { getSeriesResumeEpisode, getProgressForPath } from '../utils/progress';
 
 interface DetailModalProps {
   item: MediaItem;
@@ -42,6 +42,7 @@ const EpisodeThumbnail: React.FC<EpisodeThumbnailProps> = ({ ep, fallbackUrl }) 
           onError={() => setHasError(true)}
           style={{ width: '100%', height: '100%', objectFit: 'cover' }}
           loading="lazy"
+          decoding="async"
         />
       ) : (
         <div
@@ -87,6 +88,23 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const isSeries = item.type === 'series';
   const series = isSeries ? (item as SeriesItem) : null;
   const resumeInfo = series ? getSeriesResumeEpisode(series, progressMap) : null;
+  const movieProg = !isSeries ? getProgressForPath(progressMap, (item as any).filePath) : null;
+  const activeResumeProg = isSeries ? resumeInfo?.progress : movieProg;
+  const hasResumeTime = Boolean(activeResumeProg && activeResumeProg.currentTime > 5 && !activeResumeProg.completed);
+  const formatResumeLabel = (secs: number) => {
+    const t = Math.floor(secs);
+    const h = Math.floor(t / 3600);
+    const m = Math.floor((t % 3600) / 60);
+    const s = t % 60;
+    return h > 0
+      ? `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`
+      : `${m}:${s.toString().padStart(2, '0')}`;
+  };
+  const playLabel = hasResumeTime && activeResumeProg
+    ? isSeries && resumeInfo?.episode
+      ? `Resume S${resumeInfo.episode.season}E${resumeInfo.episode.episode} • ${formatResumeLabel(activeResumeProg.currentTime)}`
+      : `Resume • ${formatResumeLabel(activeResumeProg.currentTime)}`
+    : 'Play';
   const currentEpFilePath = resumeInfo?.episode?.filePath;
 
   const seasonsList = series ? Object.keys(series.seasons).map(Number).sort((a, b) => a - b) : [];
@@ -155,6 +173,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
               <button
+                className="nfx-play-btn"
                 onClick={() => onPlayEpisode(item)}
                 style={{
                   display: 'flex',
@@ -164,14 +183,14 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   color: '#ffffff',
                   border: 'none',
                   padding: '10px 24px',
-                  borderRadius: '4px',
+                  borderRadius: '6px',
                   fontSize: '15px',
                   fontWeight: 700,
                   cursor: 'pointer'
                 }}
               >
                 <Play size={18} fill="#fff" />
-                <span>Play</span>
+                <span>{playLabel}</span>
               </button>
 
               {onMarkWatched && (
@@ -268,7 +287,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               {/* Episodes List */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                 {episodes.map((ep) => {
-                  const epProg = progressMap[ep.filePath];
+                  const epProg = getProgressForPath(progressMap, ep.filePath);
                   const isCurrent = Boolean(
                     currentEpFilePath && ep.filePath && currentEpFilePath.toLowerCase() === ep.filePath.toLowerCase()
                   );
@@ -276,20 +295,16 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   return (
                     <div
                       key={ep.filePath || `${ep.season}-${ep.episode}` || ep.id}
+                      className={`liquid-glass-card ${isCurrent ? 'is-selected' : ''}`}
                       onClick={() => onPlayEpisode(item, ep)}
                       style={{
                         display: 'flex',
                         alignItems: 'center',
                         gap: '16px',
                         padding: '12px',
-                        borderRadius: '6px',
-                        background: isCurrent ? 'rgba(229, 9, 20, 0.18)' : '#000000',
-                        border: isCurrent ? '1px solid #e50914' : '1px solid #1a1a1a',
-                        cursor: 'pointer',
-                        transition: 'background 0.2s'
+                        borderRadius: '8px',
+                        cursor: 'pointer'
                       }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = isCurrent ? 'rgba(229, 9, 20, 0.28)' : '#141414')}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = isCurrent ? 'rgba(229, 9, 20, 0.18)' : '#000000')}
                     >
                       {/* Episode Thumbnail */}
                       <EpisodeThumbnail ep={ep} fallbackUrl={backdropUrl} />

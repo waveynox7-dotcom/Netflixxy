@@ -1,6 +1,24 @@
 import { SeriesItem, EpisodeItem, WatchProgress } from '../types/media';
 
 /**
+ * Resolves watch progress for a file path with Windows case/slash-insensitive fallback.
+ */
+export function getProgressForPath(
+  progressMap: Record<string, WatchProgress> | undefined | null,
+  filePath?: string | null
+): WatchProgress | undefined {
+  if (!progressMap || !filePath) return undefined;
+  if (progressMap[filePath]) return progressMap[filePath];
+  const norm = filePath.trim().replace(/\//g, '\\').toLowerCase();
+  for (const [k, v] of Object.entries(progressMap)) {
+    if (k.trim().replace(/\//g, '\\').toLowerCase() === norm) {
+      return v;
+    }
+  }
+  return undefined;
+}
+
+/**
  * Returns all episodes in a series ordered by season and episode number.
  */
 export function getAllSeriesEpisodes(series: SeriesItem): EpisodeItem[] {
@@ -41,12 +59,12 @@ export function isSeriesFullyWatched(
   if (allEpisodes.length === 0) return false;
 
   // If every episode has been watched to the completion threshold
-  const allFinished = allEpisodes.every((ep) => isEpisodeWatchedCompleted(progressMap[ep.filePath]));
+  const allFinished = allEpisodes.every((ep) => isEpisodeWatchedCompleted(getProgressForPath(progressMap, ep.filePath)));
   if (allFinished) return true;
 
   // Or if the final episode has been watched to completion
   const lastEp = allEpisodes[allEpisodes.length - 1];
-  if (lastEp && isEpisodeWatchedCompleted(progressMap[lastEp.filePath])) {
+  if (lastEp && isEpisodeWatchedCompleted(getProgressForPath(progressMap, lastEp.filePath))) {
     return true;
   }
 
@@ -77,7 +95,7 @@ export function getSeriesResumeEpisode(
   // Find all episodes with recorded watch progress
   const watchedEpisodes: { episode: EpisodeItem; progress: WatchProgress }[] = [];
   for (const ep of allEpisodes) {
-    const p = progressMap[ep.filePath];
+    const p = getProgressForPath(progressMap, ep.filePath);
     if (p && ((p.updatedAt && p.updatedAt > 0) || p.currentTime > 0)) {
       watchedEpisodes.push({ episode: ep, progress: p });
     }

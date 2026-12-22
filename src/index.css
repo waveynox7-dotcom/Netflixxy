@@ -56,12 +56,12 @@ h1, h2, h3, h4, .brand-font {
 }
 
 .nav-solid {
-  background-color: rgba(18, 18, 20, 0.78);
-  backdrop-filter: blur(18px) saturate(160%);
-  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  background-color: rgba(18, 18, 20, 0.84);
+  backdrop-filter: blur(6px) saturate(135%);
+  -webkit-backdrop-filter: blur(6px) saturate(135%);
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
-  transition: background-color 0.4s ease, backdrop-filter 0.4s ease;
+  transition: background-color 0.3s ease;
 }
 
 /* Row Scroll container */
@@ -86,7 +86,6 @@ h1, h2, h3, h4, .brand-font {
   cursor: pointer;
   transition: transform 0.36s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.36s ease;
   background-color: var(--bg-card);
-  will-change: transform;
 }
 
 .media-card:hover {
@@ -182,25 +181,40 @@ h1, h2, h3, h4, .brand-font {
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.8);
-  backdrop-filter: blur(8px);
+  background: rgba(0, 0, 0, 0.78);
   z-index: 300;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 24px;
+  animation: fadeOverlayIn 0.2s ease;
+}
+
+@keyframes fadeOverlayIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 .modal-content {
-  background: #181818;
+  background: linear-gradient(
+    165deg,
+    rgba(22, 22, 26, 0.86) 0%,
+    rgba(16, 16, 20, 0.84) 60%,
+    rgba(24, 14, 18, 0.86) 100%
+  );
+  backdrop-filter: blur(8px) saturate(135%);
+  -webkit-backdrop-filter: blur(8px) saturate(135%);
   width: 100%;
   max-width: 900px;
   max-height: 90vh;
-  border-radius: 10px;
+  border-radius: 14px;
   overflow-y: auto;
   position: relative;
-  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(255, 255, 255, 0.1);
-  animation: modalIn 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.78),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  animation: modalIn 0.28s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes modalIn {
@@ -383,46 +397,26 @@ h1, h2, h3, h4, .brand-font {
 .liquid-glass-popup {
   position: relative;
   background: linear-gradient(
-    158deg,
-    rgba(42, 42, 48, 0.42) 0%,
-    rgba(16, 16, 20, 0.34) 55%,
-    rgba(36, 16, 20, 0.40) 100%
+    165deg,
+    rgba(16, 16, 20, 0.44) 0%,
+    rgba(14, 14, 18, 0.40) 55%,
+    rgba(24, 12, 16, 0.44) 100%
   ) !important;
-  backdrop-filter: blur(28px) saturate(195%) brightness(1.06);
-  -webkit-backdrop-filter: blur(28px) saturate(195%) brightness(1.06);
-  border: 1px solid rgba(255, 255, 255, 0.22) !important;
+  backdrop-filter: blur(10px) saturate(140%);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
   border-radius: 14px !important;
   box-shadow:
     0 24px 64px rgba(0, 0, 0, 0.65),
     0 4px 16px rgba(0, 0, 0, 0.35),
-    inset 0 1px 1px rgba(255, 255, 255, 0.34),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.08) !important;
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05) !important;
   animation: liquidGlassIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
 }
 
-.liquid-glass-popup::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  background: radial-gradient(
-    120% 70% at 15% 0%,
-    rgba(255, 255, 255, 0.16) 0%,
-    rgba(255, 255, 255, 0.03) 45%,
-    transparent 70%
-  );
-  z-index: 0;
-}
-
-.liquid-glass-popup > * {
-  position: relative;
-  z-index: 1;
-}
-
 .liquid-glass-tabs {
-  background: rgba(255, 255, 255, 0.04) !important;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.12) !important;
+  background: transparent !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.09) !important;
 }
 
 .liquid-glass-tab {
@@ -492,5 +486,538 @@ h1, h2, h3, h4, .brand-font {
 .liquid-check-pop {
   animation: checkPop 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
+
+/* Cute Animated Library Rescan Progress Bar */
+@keyframes cuteScanEnter {
+  0% { opacity: 0; transform: translateY(8px) scale(0.98); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes cuteScanBounce {
+  0%, 100% { transform: translateY(0) rotate(0deg) scale(1); }
+  35% { transform: translateY(-4px) rotate(-8deg) scale(1.1); }
+  70% { transform: translateY(-1px) rotate(6deg) scale(1.04); }
+}
+
+@keyframes cuteScanShimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(220%); }
+}
+
+@keyframes cuteTipPulse {
+  0%, 100% { transform: translateY(-50%) scale(1); opacity: 0.9; }
+  50% { transform: translateY(-50%) scale(1.35); opacity: 1; }
+}
+
+.cute-scan-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: linear-gradient(145deg, rgba(32, 20, 24, 0.92) 0%, rgba(22, 22, 26, 0.95) 100%);
+  border: 1px solid rgba(229, 9, 20, 0.42);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  animation: cuteScanEnter 0.25s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.cute-scan-bounce {
+  display: inline-block;
+  animation: cuteScanBounce 1.15s ease-in-out infinite;
+}
+
+.cute-scan-done-pop {
+  display: inline-block;
+  animation: checkPop 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cute-scan-track {
+  position: relative;
+  height: 10px;
+  width: 100%;
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  overflow: hidden;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.65);
+}
+
+.cute-scan-fill {
+  position: relative;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #e50914 0%, #ff3b5c 55%, #ff758f 100%);
+  box-shadow: 0 0 12px rgba(229, 9, 20, 0.55);
+  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1), background 0.3s ease;
+  overflow: visible;
+}
+
+.cute-scan-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+  animation: cuteScanShimmer 1.3s ease-in-out infinite;
+}
+
+.cute-scan-fill.is-complete {
+  background: linear-gradient(90deg, #22c55e 0%, #46d369 100%);
+  box-shadow: 0 0 12px rgba(70, 211, 105, 0.5);
+}
+
+.cute-scan-fill.is-complete::after {
+  display: none;
+}
+
+.cute-scan-sparkle {
+  position: absolute;
+  right: -3px;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 8px #fff, 0 0 14px #ff4d6d;
+  animation: cuteTipPulse 0.85s ease-in-out infinite;
+}
+
+/* Global Dark Smoky Liquid Glass Surface & Micro-Animations */
+.liquid-glass-surface {
+  background: linear-gradient(
+    165deg,
+    rgba(20, 20, 25, 0.78) 0%,
+    rgba(14, 14, 18, 0.76) 58%,
+    rgba(24, 12, 16, 0.80) 100%
+  ) !important;
+  backdrop-filter: blur(8px) saturate(135%);
+  -webkit-backdrop-filter: blur(8px) saturate(135%);
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  box-shadow:
+    0 20px 54px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+}
+
+.liquid-glass-modal-in {
+  animation: modalIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Uniform Red Hover & Gentle Tactile Motion for Player / HUD Icon Buttons */
+.nfx-icon-btn {
+  color: #ffffff;
+  transition: color 0.16s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.16s ease !important;
+}
+
+.nfx-icon-btn:hover {
+  color: #e50914 !important;
+  transform: scale(1.12);
+}
+
+.nfx-icon-btn:active {
+  transform: scale(0.93);
+}
+
+.nfx-pill-btn {
+  transition: color 0.16s ease, background-color 0.18s ease, border-color 0.18s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+.nfx-pill-btn:hover {
+  color: #e50914 !important;
+  background: rgba(229, 9, 20, 0.16) !important;
+  border-color: rgba(229, 9, 20, 0.72) !important;
+  transform: translateY(-1px);
+}
+
+.nfx-pill-btn:active {
+  transform: scale(0.95);
+}
+
+.nfx-play-btn {
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, background-color 0.18s ease !important;
+}
+
+.nfx-play-btn:hover {
+  transform: translateY(-1px) scale(1.03);
+  background-color: #f40612 !important;
+  box-shadow: 0 6px 20px rgba(229, 9, 20, 0.45) !important;
+}
+
+.nfx-play-btn:active {
+  transform: scale(0.96);
+}
+
+@keyframes episodeDeckFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes episodeMetaIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.episode-deck-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 250;
+  display: flex;
+  flex-direction: column;
+  background:
+    radial-gradient(ellipse at 74% 50%, rgba(0, 0, 0, 0.22) 0%, rgba(0, 0, 0, 0.62) 64%, rgba(0, 0, 0, 0.84) 100%),
+    linear-gradient(90deg, rgba(0, 0, 0, 0.86) 0%, rgba(0, 0, 0, 0.56) 44%, rgba(0, 0, 0, 0.30) 100%);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  animation: episodeDeckFadeIn 0.22s ease forwards;
+  user-select: none;
+  overflow: hidden;
+}
+
+.episode-deck-topbar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 20px 30px 10px;
+  flex-shrink: 0;
+  z-index: 20;
+}
+
+.episode-deck-watching {
+  position: absolute;
+  left: 50%;
+  top: 20px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  pointer-events: none;
+  text-align: center;
+}
+
+.episode-deck-watching-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.58);
+  letter-spacing: 0.02em;
+}
+
+.episode-deck-watching-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.88);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+}
+
+.episode-deck-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.episode-deck-season-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: rgba(18, 18, 22, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  color: #fff;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.episode-deck-season-btn:hover {
+  background: rgba(34, 34, 42, 0.82);
+  border-color: rgba(255, 255, 255, 0.48);
+}
+
+.episode-deck-season-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 150px;
+  background: rgba(18, 18, 24, 0.92);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 10px;
+  padding: 5px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 50;
+}
+
+.episode-deck-season-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.episode-deck-season-option:hover {
+  background: rgba(255, 255, 255, 0.10);
+  color: #fff;
+}
+
+.episode-deck-season-option.is-active {
+  background: rgba(229, 9, 20, 0.22);
+  color: #fff;
+}
+
+.episode-deck-close-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.92);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease, transform 0.18s ease;
+}
+
+.episode-deck-close-btn:hover {
+  background: rgba(229, 9, 20, 0.28);
+  color: #fff;
+  transform: scale(1.06);
+}
+
+.episode-deck-body {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4.5% 28px;
+  gap: 36px;
+  min-height: 0;
+}
+
+.episode-deck-info {
+  flex: 1;
+  max-width: 500px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  animation: episodeMetaIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.episode-deck-series-name {
+  font-size: 16px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.86);
+  margin-bottom: 6px;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
+}
+
+.episode-deck-meta {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.68);
+  margin-bottom: 10px;
+}
+
+.episode-deck-heading {
+  font-size: clamp(36px, 4.3vw, 56px);
+  font-weight: 800;
+  line-height: 1.04;
+  letter-spacing: -0.025em;
+  color: #fff;
+  margin: 0;
+  text-shadow: 0 4px 18px rgba(0, 0, 0, 0.65);
+}
+
+.episode-deck-subtitle {
+  font-size: 19px;
+  font-weight: 700;
+  color: #fff;
+  margin-top: 10px;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.65);
+}
+
+.episode-deck-overview {
+  font-size: 14px;
+  line-height: 1.55;
+  color: rgba(255, 255, 255, 0.82);
+  margin: 14px 0 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
+}
+
+.episode-deck-play-btn {
+  margin-top: 24px;
+  padding: 12px 24px;
+  border-radius: 10px;
+  border: none;
+  background: #ffffff;
+  color: #0d0d10;
+  font-size: 15px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48);
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), background 0.16s ease;
+}
+
+.episode-deck-play-btn:hover {
+  transform: scale(1.04);
+  background: #f2f2f5;
+}
+
+.episode-deck-play-btn:active {
+  transform: scale(0.97);
+}
+
+.episode-deck-stage-wrap {
+  width: clamp(290px, 31vw, 430px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  flex-shrink: 0;
+  touch-action: none;
+}
+
+.episode-deck-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 92px 0;
+}
+
+.episode-deck-card {
+  position: absolute;
+  inset: 0;
+  border-radius: 13px;
+  overflow: hidden;
+  background: #121216;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.56);
+  cursor: pointer;
+  transition:
+    transform 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.28s ease,
+    filter 0.28s ease,
+    border-color 0.22s ease,
+    box-shadow 0.28s ease;
+}
+
+.episode-deck-card.is-front {
+  border: 2px solid rgba(255, 255, 255, 0.94);
+  box-shadow:
+    0 22px 54px rgba(0, 0, 0, 0.72),
+    0 0 26px rgba(229, 9, 20, 0.24);
+}
+
+.episode-deck-card img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.episode-deck-card-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, transparent 35%, rgba(0, 0, 0, 0.78) 100%);
+  pointer-events: none;
+}
+
+.episode-deck-card-label {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  pointer-events: none;
+}
+
+.episode-deck-card-title {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: #fff;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.episode-deck-card-dur {
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.78);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+}
+
+.episode-deck-card-check {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: rgba(16, 185, 129, 0.92);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+.episode-deck-card-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.episode-deck-card-progress > div {
+  height: 100%;
+  background: #e50914;
+}
+
+.episode-deck-hint {
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.54);
+  text-align: center;
+  pointer-events: none;
+}
+
+
 
 
