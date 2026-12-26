@@ -159,7 +159,10 @@ const BRIDGE_INIT_JS: &str = r#"
 
     updateDiscordPresence: (data) => invoke('discord_update_presence', { data }),
     setDiscordBrowsing: (data) => invoke('discord_set_browsing', { data: data || null }),
-    clearDiscordPresence: () => invoke('discord_clear_presence')
+    clearDiscordPresence: () => invoke('discord_clear_presence'),
+
+    openOnlineWindow: (url) => invoke('online_open_window', { url }),
+    closeOnlineWindow: () => invoke('online_close_window')
   };
 })();
 "#;
@@ -1022,6 +1025,40 @@ fn updater_install(app: AppHandle) {
 }
 
 #[tauri::command]
+fn online_open_window(app: AppHandle, url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("Empty URL".to_string());
+    }
+    let normalized = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{}", trimmed)
+    };
+    let parsed: tauri::Url = normalized.parse().map_err(|e| format!("Invalid URL: {}", e))?;
+    if let Some(w) = app.get_webview_window("online_browser") {
+        let _ = w.navigate(parsed);
+        let _ = w.show();
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    WebviewWindowBuilder::new(&app, "online_browser", WebviewUrl::External(parsed))
+        .title("NetFlixxy — Online Browser")
+        .inner_size(1280.0, 800.0)
+        .center()
+        .build()
+        .map_err(|e| format!("Failed to open online window: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn online_close_window(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("online_browser") {
+        let _ = w.close();
+    }
+}
+
+#[tauri::command]
 async fn phone_mode_get_status() -> PhoneModeStatus {
     tokio::task::spawn_blocking(stream_server::get_phone_mode_status)
         .await
@@ -1163,6 +1200,8 @@ pub fn run() {
             discord_update_presence,
             discord_set_browsing,
             discord_clear_presence,
+            online_open_window,
+            online_close_window,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

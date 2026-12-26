@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Search, Settings as SettingsIcon, Minus, Square, Copy, X } from 'lucide-react';
+import { Search, Cloud, Settings as SettingsIcon, Minus, Square, Copy, X } from 'lucide-react';
 import logoPng from '../assets/logo.png';
 
 interface NavbarProps {
@@ -8,6 +8,8 @@ interface NavbarProps {
   searchQuery: string;
   setSearchQuery: (query: string) => void;
   onOpenSettings: () => void;
+  isOnlineMode?: boolean;
+  onOpenOnlineMode: () => void;
   watchedCount?: number;
 }
 
@@ -16,7 +18,9 @@ export const Navbar: React.FC<NavbarProps> = ({
   setActiveTab,
   searchQuery,
   setSearchQuery,
-  onOpenSettings
+  onOpenSettings,
+  isOnlineMode = false,
+  onOpenOnlineMode
 }) => {
   const [isScrolled, setIsScrolled] = useState(false);
   const [showSearchInput, setShowSearchInput] = useState(false);
@@ -175,6 +179,44 @@ export const Navbar: React.FC<NavbarProps> = ({
             />
           )}
         </div>
+
+        {/* Online Mode (Cloud) Button beside Search */}
+        <button
+          type="button"
+          onClick={onOpenOnlineMode}
+          title={isOnlineMode ? 'Online Mode Active — Click to change URL or switch to Offline Mode' : 'Switch to Online Mode'}
+          style={{
+            background: isOnlineMode ? 'rgba(56, 189, 248, 0.16)' : 'rgba(255, 255, 255, 0.04)',
+            border: isOnlineMode ? '1px solid rgba(56, 189, 248, 0.45)' : '1px solid rgba(255, 255, 255, 0.1)',
+            borderRadius: '8px',
+            color: isOnlineMode ? '#38bdf8' : '#fff',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            padding: isOnlineMode ? '5px 10px' : '6px 8px',
+            transition: 'all 0.2s ease'
+          }}
+          onMouseEnter={(e) => {
+            if (!isOnlineMode) {
+              e.currentTarget.style.background = 'rgba(255, 255, 255, 0.12)';
+              e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.25)';
+            }
+          }}
+          onMouseLeave={(e) => {
+            if (!isOnlineMode) {
+              e.currentTarget.style.background = 'rgba(255, 255, 255, 0.04)';
+              e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.1)';
+            }
+          }}
+        >
+          <Cloud size={18} />
+          {isOnlineMode && (
+            <span style={{ fontSize: '11.5px', fontWeight: 700, letterSpacing: '0.02em' }}>
+              Online
+            </span>
+          )}
+        </button>
 
         {/* Settings Button */}
         <button

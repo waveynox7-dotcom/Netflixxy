@@ -895,7 +895,10 @@ export const Player: React.FC<PlayerProps> = ({
       });
       hlsRef.current = hls;
 
-      const hlsUrl = (window as any).electronAPI.getHlsUrl(filePath, audioIdx, 'main');
+      const isRemoteUrl = /^https?:\/\//i.test(filePath);
+      const hlsUrl = isRemoteUrl
+        ? filePath
+        : (window as any).electronAPI.getHlsUrl(filePath, audioIdx, 'main');
       hls.loadSource(hlsUrl);
       hls.attachMedia(video);
 
@@ -934,7 +937,9 @@ export const Player: React.FC<PlayerProps> = ({
         }
       });
     } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-      video.src = (window as any).electronAPI.getHlsUrl(filePath, audioIdx, 'main');
+      video.src = /^https?:\/\//i.test(filePath)
+        ? filePath
+        : (window as any).electronAPI.getHlsUrl(filePath, audioIdx, 'main');
       if (resumePos > 0) video.currentTime = resumePos;
       video.play().catch(() => {});
     }
@@ -959,6 +964,51 @@ export const Player: React.FC<PlayerProps> = ({
     const resume = progress && progress.currentTime > 5 && !progress.completed ? progress.currentTime : 0;
     pendingResumeRef.current = resume;
     let directCleanup: (() => void) | null = null;
+
+    const isRemoteUrl = /^https?:\/\//i.test(currentFilePath);
+    if (isRemoteUrl) {
+      const cleanRemotePath = currentFilePath.split(/[?#]/)[0].toLowerCase();
+      const isRemoteHls = cleanRemotePath.endsWith('.m3u8');
+      setMediaDetails({
+        duration: 0,
+        audioTracks: [],
+        subtitleTracks: [],
+        isDirectPlayable: !isRemoteHls
+      });
+      setCustomSubTracks([]);
+      setSelectedSubId('off');
+
+      if (isRemoteHls) {
+        startHlsPlayback(video, currentFilePath, 0, resume, isCancelled);
+      } else {
+        if (hlsRef.current) {
+          hlsRef.current.destroy();
+          hlsRef.current = null;
+        }
+        const onLoadedMeta = () => {
+          if (isCancelled()) return;
+          if (video.duration && isFinite(video.duration)) setDuration(video.duration);
+          video.play().catch(() => {});
+        };
+        video.addEventListener('loadedmetadata', onLoadedMeta, { once: true });
+        directCleanup = () => {
+          video.removeEventListener('loadedmetadata', onLoadedMeta);
+        };
+        video.src = currentFilePath;
+        if (video.readyState >= 1) {
+          onLoadedMeta();
+        }
+      }
+
+      return () => {
+        destroyed = true;
+        if (directCleanup) directCleanup();
+        if (hlsRef.current) {
+          hlsRef.current.destroy();
+          hlsRef.current = null;
+        }
+      };
+    }
 
     Promise.all([
       (window as any).electronAPI?.getMediaInfo(currentFilePath),
@@ -1669,9 +1719,17 @@ export const Player: React.FC<PlayerProps> = ({
             onClick={() => {
               setVideoError(null);
               if (videoRef.current) {
-                videoRef.current.src = (window as any).electronAPI?.getStreamUrl(currentFilePath, currentTime);
-                videoRef.current.load();
-                videoRef.current.play().catch(() => {});
+                const isRemote = /^https?:\/\//i.test(currentFilePath);
+                if (isRemote && currentFilePath.split(/[?#]/)[0].toLowerCase().endsWith('.m3u8')) {
+                  const sessionId = ++streamSessionRef.current;
+                  startHlsPlayback(videoRef.current, currentFilePath, 0, currentTime, () => streamSessionRef.current !== sessionId);
+                } else {
+                  videoRef.current.src = isRemote
+                    ? currentFilePath
+                    : (window as any).electronAPI?.getStreamUrl(currentFilePath, currentTime);
+                  videoRef.current.load();
+                  videoRef.current.play().catch(() => {});
+                }
               }
             }}
             style={{

@@ -1,0 +1,103 @@
+name: Build & Release Windows Installer
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v2.0.1)'
+        required: true
+        default: 'v2.0.1'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'src-tauri -> target'
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Download FFmpeg & FFprobe for resources/bin
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path resources/bin | Out-Null
+          $zipPath = "$env:TEMP\ffmpeg.zip"
+          $extractPath = "$env:TEMP\ffmpeg_extract"
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath $extractPath -Force
+          $binDir = Get-ChildItem -Path $extractPath -Recurse -Directory -Filter "bin" | Select-Object -First 1
+          Copy-Item -Path (Join-Path $binDir.FullName "ffmpeg.exe") -Destination "resources/bin/ffmpeg.exe" -Force
+          Copy-Item -Path (Join-Path $binDir.FullName "ffprobe.exe") -Destination "resources/bin/ffprobe.exe" -Force
+          Get-ChildItem resources/bin
+
+      - name: Build Tauri NSIS installer
+        run: npx tauri build --bundles nsis
+
+      - name: Prepare release assets and publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $ver = $tag.TrimStart('v')
+          $exe = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*.exe" | Select-Object -First 1
+          if (-not $exe) { throw "NSIS installer .exe not found!" }
+
+          $hash = (Get-FileHash -Path $exe.FullName -Algorithm SHA512).Hash.ToLower()
+          $bytes = [byte[]]::new($hash.Length / 2)
+          for ($i = 0; $i -lt $bytes.Length; $i++) {
+            $bytes[$i] = [Convert]::ToByte($hash.Substring($i * 2, 2), 16)
+          }
+          $sha512 = [Convert]::ToBase64String($bytes)
+          $size = $exe.Length
+          $date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+
+          $latestYml = @"
+          version: $ver
+          files:
+            - url: $($exe.Name)
+              sha512: $sha512
+              size: $size
+          path: $($exe.Name)
+          sha512: $sha512
+          releaseDate: '$date'
+          "@
+          Set-Content -Path "latest.yml" -Value $latestYml -Encoding UTF8
+
+          $notes = @"
+          ## NetFlixxy $tag
+
+          ### What's New
+          - **Online Mode (Cloud icon beside Search)**: Switch between your offline library and Online Mode to browse movie/series websites or play direct `.m3u8` / `.mp4` streams inside NetFlixxy.
+          - **Saved & Recent URLs**: Bookmark favorite sites/streams, view recent history, open websites in a native app window if needed, and switch back to Offline Mode anytime.
+          - **Direct Stream Playback**: Play `.m3u8` (via `hls.js`) and `.mp4`/`.webm` links directly in the NetFlixxy Player.
+          "@
+
+          $exists = gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $exe.FullName "latest.yml" --clobber
+            gh release edit $tag --title "NetFlixxy $tag (Online Mode)" --notes $notes --latest
+          } else {
+            gh release create $tag $exe.FullName "latest.yml" --title "NetFlixxy $tag (Online Mode)" --notes $notes --latest
+          }

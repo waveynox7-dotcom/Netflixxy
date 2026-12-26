@@ -12,8 +12,24 @@ import { SettingsErrorBoundary } from './components/ErrorBoundary';
 import { NetflixNIcon } from './components/NetflixLogo';
 import { WatchedSection } from './components/WatchedSection';
 import { RatingModal } from './components/RatingModal';
+import { OnlineModeModal } from './components/OnlineModeModal';
+import { OnlineBrowserView } from './components/OnlineBrowserView';
 import { MediaItem, SeriesItem, EpisodeItem, WatchedShowItem } from './types/media';
 import { getSeriesResumeEpisode, getAllSeriesEpisodes, isEpisodeWatchedCompleted, getProgressForPath } from './utils/progress';
+import {
+  OnlineUrlEntry,
+  normalizeOnlineUrl,
+  detectOnlineUrlType,
+  getOnlineUrlDisplayLabel,
+  loadSavedOnlineUrls,
+  saveOnlineUrl,
+  removeSavedOnlineUrl,
+  isUrlSaved,
+  loadRecentOnlineUrls,
+  recordRecentOnlineUrl,
+  removeRecentOnlineUrl,
+  clearRecentOnlineUrls
+} from './utils/onlineMode';
 
 export default function App() {
   // Check if loaded into mini player window
@@ -50,6 +66,11 @@ export default function App() {
   const [playingEpisode, setPlayingEpisode] = useState<EpisodeItem | null>(null);
   const [startFromBeginning, setStartFromBeginning] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isOnlineMode, setIsOnlineMode] = useState(false);
+  const [isOnlineModalOpen, setIsOnlineModalOpen] = useState(false);
+  const [onlineUrl, setOnlineUrl] = useState('');
+  const [savedOnlineUrls, setSavedOnlineUrls] = useState<OnlineUrlEntry[]>(() => loadSavedOnlineUrls());
+  const [recentOnlineUrls, setRecentOnlineUrls] = useState<OnlineUrlEntry[]>(() => loadRecentOnlineUrls());
 
   // Featured Hero Items for Slider (prioritizing Wednesday & Stranger Things, mixed with top movies, series, and anime)
   const featuredItems = useMemo(() => {
@@ -294,6 +315,76 @@ export default function App() {
     return !!(series.seasons[curSeason + 1] && series.seasons[curSeason + 1].length > 0);
   }, [playingItem, playingEpisode]);
 
+  const handlePlayOnlineStream = (rawUrl: string, label?: string) => {
+    const normalized = normalizeOnlineUrl(rawUrl);
+    if (!normalized) return;
+    setRecentOnlineUrls(recordRecentOnlineUrl(normalized, label));
+    setOnlineUrl(normalized);
+    setIsOnlineMode(true);
+    setIsOnlineModalOpen(false);
+    setStartFromBeginning(false);
+    setPlayingEpisode(null);
+    setPlayingItem({
+      id: `online_${normalized}`,
+      type: 'movie',
+      title: getOnlineUrlDisplayLabel(normalized, label),
+      filePath: normalized,
+      folderPath: '',
+      subtitles: [],
+      sizeBytes: 0,
+      mtime: 0,
+      addedAt: Date.now()
+    });
+  };
+
+  const handleLaunchOnlineUrl = (rawUrl: string, label?: string, openNativeWindow = false) => {
+    const normalized = normalizeOnlineUrl(rawUrl);
+    if (!normalized) return;
+    setRecentOnlineUrls(recordRecentOnlineUrl(normalized, label));
+    setOnlineUrl(normalized);
+    setIsOnlineMode(true);
+    setIsOnlineModalOpen(false);
+
+    if (openNativeWindow) {
+      (window as any).electronAPI?.openOnlineWindow?.(normalized);
+      return;
+    }
+
+    const urlType = detectOnlineUrlType(normalized);
+    if (urlType === 'hls' || urlType === 'video') {
+      handlePlayOnlineStream(normalized, label);
+    }
+  };
+
+  const handleSwitchToOffline = () => {
+    setIsOnlineMode(false);
+    setIsOnlineModalOpen(false);
+    if (playingItem && playingItem.id?.startsWith('online_')) {
+      setPlayingItem(null);
+      setPlayingEpisode(null);
+      setStartFromBeginning(false);
+    }
+    (window as any).electronAPI?.closeOnlineWindow?.();
+  };
+
+  const handleToggleSaveOnlineUrl = (url: string, label?: string) => {
+    const normalized = normalizeOnlineUrl(url);
+    if (!normalized) return;
+    if (isUrlSaved(normalized, savedOnlineUrls)) {
+      setSavedOnlineUrls(removeSavedOnlineUrl(normalized));
+    } else {
+      setSavedOnlineUrls(saveOnlineUrl(normalized, label));
+    }
+  };
+
+  const handleRemoveRecentOnlineUrl = (url: string) => {
+    setRecentOnlineUrls(removeRecentOnlineUrl(url));
+  };
+
+  const handleClearRecentOnlineUrls = () => {
+    setRecentOnlineUrls(clearRecentOnlineUrls());
+  };
+
   if (loading) {
     return (
       <div style={{ height: '100vh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: '#141414', gap: '16px' }}>
@@ -310,10 +401,18 @@ export default function App() {
       {/* Top Navbar */}
       <Navbar
         activeTab={activeTab}
-        setActiveTab={setActiveTab}
+        setActiveTab={(tab) => {
+          if (isOnlineMode) setIsOnlineMode(false);
+          setActiveTab(tab);
+        }}
         searchQuery={searchQuery}
-        setSearchQuery={setSearchQuery}
+        setSearchQuery={(q) => {
+          if (isOnlineMode && q.trim()) setIsOnlineMode(false);
+          setSearchQuery(q);
+        }}
         onOpenSettings={() => setIsSettingsOpen(true)}
+        isOnlineMode={isOnlineMode}
+        onOpenOnlineMode={() => setIsOnlineModalOpen(true)}
         watchedCount={watchedShows.length}
       />
 
@@ -341,7 +440,18 @@ export default function App() {
       )}
 
       {/* Main Content Area */}
-      {searchQuery.trim() ? (
+      {isOnlineMode ? (
+        <OnlineBrowserView
+          activeUrl={onlineUrl}
+          savedUrls={savedOnlineUrls}
+          recentUrls={recentOnlineUrls}
+          onNavigate={(url, label) => handleLaunchOnlineUrl(url, label, false)}
+          onPlayStream={(url, label) => handlePlayOnlineStream(url, label)}
+          onOpenNativeWindow={(url) => (window as any).electronAPI?.openOnlineWindow?.(url)}
+          onToggleSaveUrl={handleToggleSaveOnlineUrl}
+          onSwitchToOffline={handleSwitchToOffline}
+        />
+      ) : searchQuery.trim() ? (
         // Search View
         <div style={{ paddingTop: '100px', paddingLeft: '50px', paddingRight: '50px' }}>
           <h2 style={{ fontSize: '24px', fontWeight: 700, marginBottom: '20px' }}>
@@ -610,6 +720,20 @@ export default function App() {
           />
         </SettingsErrorBoundary>
       )}
+      {/* Online Mode Modal */}
+      <OnlineModeModal
+        isOpen={isOnlineModalOpen}
+        isOnlineMode={isOnlineMode}
+        currentUrl={onlineUrl}
+        savedUrls={savedOnlineUrls}
+        recentUrls={recentOnlineUrls}
+        onClose={() => setIsOnlineModalOpen(false)}
+        onLaunchUrl={handleLaunchOnlineUrl}
+        onSwitchToOffline={handleSwitchToOffline}
+        onToggleSaveUrl={handleToggleSaveOnlineUrl}
+        onRemoveRecentUrl={handleRemoveRecentOnlineUrl}
+        onClearRecentUrls={handleClearRecentOnlineUrls}
+      />
     </div>
   );
 }

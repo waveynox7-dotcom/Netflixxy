@@ -1,7 +1,7 @@
 {
   "name": "netflixxy",
   "productName": "NetFlixxy",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "type": "module",
   "description": "Personal Netflix-style offline media browser and player for Windows",
   "main": "electron/main.js",
