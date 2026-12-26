@@ -21,8 +21,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Mutex;
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Position, Size,
-    WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
+    Position, Size, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
@@ -162,7 +162,13 @@ const BRIDGE_INIT_JS: &str = r#"
     clearDiscordPresence: () => invoke('discord_clear_presence'),
 
     openOnlineWindow: (url) => invoke('online_open_window', { url }),
-    closeOnlineWindow: () => invoke('online_close_window')
+    closeOnlineWindow: () => invoke('online_close_window'),
+    openOnlineEmbed: (url, x, y, width, height) => invoke('online_embed_open', { url, x, y, width, height }),
+    setOnlineEmbedBounds: (x, y, width, height) => invoke('online_embed_bounds', { x, y, width, height }),
+    setOnlineEmbedVisible: (visible) => invoke('online_embed_visibility', { visible }),
+    navOnlineEmbed: (action) => invoke('online_embed_nav', { action }),
+    closeOnlineEmbed: () => invoke('online_embed_close'),
+    onOnlineUrlChanged: (cb) => onEvent('online:url-changed', cb)
   };
 })();
 "#;
@@ -1059,6 +1065,98 @@ fn online_close_window(app: AppHandle) {
 }
 
 #[tauri::command]
+async fn online_embed_open(
+    app: AppHandle,
+    url: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("Empty URL".to_string());
+    }
+    let normalized = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{}", trimmed)
+    };
+    let parsed: tauri::Url = normalized.parse().map_err(|e| format!("Invalid URL: {}", e))?;
+
+    let w = width.max(100.0);
+    let h = height.max(100.0);
+
+    if let Some(wv) = app.get_webview("online_embed") {
+        let _ = wv.navigate(parsed);
+        let _ = wv.set_position(Position::Logical(LogicalPosition::new(x, y)));
+        let _ = wv.set_size(Size::Logical(LogicalSize::new(w, h)));
+        let _ = wv.show();
+        return Ok(());
+    }
+
+    let main_win = app.get_window("main").ok_or("Main window not found")?;
+    let app_for_nav = app.clone();
+    let builder = tauri::webview::WebviewBuilder::new("online_embed", WebviewUrl::External(parsed))
+        .on_page_load(move |_wv, payload| {
+            let current_url = payload.url().to_string();
+            if let Some(main_w) = app_for_nav.get_webview_window("main") {
+                let _ = main_w.emit("online:url-changed", current_url);
+            }
+        });
+
+    main_win
+        .add_child(
+            builder,
+            LogicalPosition::new(x, y),
+            LogicalSize::new(w, h),
+        )
+        .map_err(|e| format!("Failed to embed online webview: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn online_embed_bounds(app: AppHandle, x: f64, y: f64, width: f64, height: f64) {
+    if let Some(wv) = app.get_webview("online_embed") {
+        let w = width.max(100.0);
+        let h = height.max(100.0);
+        let _ = wv.set_position(Position::Logical(LogicalPosition::new(x, y)));
+        let _ = wv.set_size(Size::Logical(LogicalSize::new(w, h)));
+    }
+}
+
+#[tauri::command]
+async fn online_embed_visibility(app: AppHandle, visible: bool) {
+    if let Some(wv) = app.get_webview("online_embed") {
+        if visible {
+            let _ = wv.show();
+        } else {
+            let _ = wv.hide();
+        }
+    }
+}
+
+#[tauri::command]
+async fn online_embed_nav(app: AppHandle, action: String) {
+    if let Some(wv) = app.get_webview("online_embed") {
+        let script = match action.as_str() {
+            "back" => "window.history.back();",
+            "forward" => "window.history.forward();",
+            "reload" => "window.location.reload();",
+            _ => return,
+        };
+        let _ = wv.eval(script);
+    }
+}
+
+#[tauri::command]
+async fn online_embed_close(app: AppHandle) {
+    if let Some(wv) = app.get_webview("online_embed") {
+        let _ = wv.close();
+    }
+}
+
+#[tauri::command]
 async fn phone_mode_get_status() -> PhoneModeStatus {
     tokio::task::spawn_blocking(stream_server::get_phone_mode_status)
         .await
@@ -1202,6 +1300,11 @@ pub fn run() {
             discord_clear_presence,
             online_open_window,
             online_close_window,
+            online_embed_open,
+            online_embed_bounds,
+            online_embed_visibility,
+            online_embed_nav,
+            online_embed_close,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

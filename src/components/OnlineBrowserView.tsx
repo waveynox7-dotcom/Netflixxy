@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -6,7 +6,6 @@ import {
   CloudOff,
   Star,
   Globe,
-  Film,
   ExternalLink,
   Play,
   Clock
@@ -23,6 +22,7 @@ import {
 
 interface OnlineBrowserViewProps {
   activeUrl: string;
+  isOverlayOpen: boolean;
   savedUrls: OnlineUrlEntry[];
   recentUrls: OnlineUrlEntry[];
   onNavigate: (url: string, label?: string) => void;
@@ -34,6 +34,7 @@ interface OnlineBrowserViewProps {
 
 export const OnlineBrowserView: React.FC<OnlineBrowserViewProps> = ({
   activeUrl,
+  isOverlayOpen,
   savedUrls,
   recentUrls,
   onNavigate,
@@ -43,21 +44,84 @@ export const OnlineBrowserView: React.FC<OnlineBrowserViewProps> = ({
   onSwitchToOffline
 }) => {
   const [addressInput, setAddressInput] = useState(activeUrl || '');
-  const [history, setHistory] = useState<string[]>(activeUrl ? [activeUrl] : []);
-  const [historyIdx, setHistoryIdx] = useState<number>(activeUrl ? 0 : -1);
   const [frameKey, setFrameKey] = useState<number>(0);
+  const viewportRef = useRef<HTMLDivElement>(null);
+
+  const hasNativeEmbed =
+    typeof window !== 'undefined' &&
+    Boolean((window as any).electronAPI?.openOnlineEmbed);
+
+  const currentType = detectOnlineUrlType(activeUrl);
+  const isWebsiteUrl = Boolean(activeUrl) && currentType === 'website';
 
   useEffect(() => {
     setAddressInput(activeUrl || '');
-    if (!activeUrl) return;
-    setHistory((prev) => {
-      if (prev[historyIdx] === activeUrl) return prev;
-      const sliced = prev.slice(0, historyIdx + 1);
-      const next = [...sliced, activeUrl];
-      setHistoryIdx(next.length - 1);
-      return next;
-    });
   }, [activeUrl]);
+
+  // Listen to navigation URL updates from embedded Webview2
+  useEffect(() => {
+    const api = (window as any).electronAPI;
+    if (!api?.onOnlineUrlChanged) return;
+    const unsub = api.onOnlineUrlChanged((newUrl: string) => {
+      if (newUrl && typeof newUrl === 'string') {
+        setAddressInput(newUrl);
+      }
+    });
+    return () => {
+      if (typeof unsub === 'function') unsub();
+    };
+  }, []);
+
+  // Mount/navigate embedded native child Webview2 at exact viewport bounds
+  useEffect(() => {
+    const api = (window as any).electronAPI;
+    if (!hasNativeEmbed || !api?.openOnlineEmbed) return;
+
+    if (!isWebsiteUrl) {
+      api.closeOnlineEmbed?.();
+      return;
+    }
+
+    const syncOpenOrBounds = (open: boolean) => {
+      const el = viewportRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 50 || rect.height < 50) return;
+      if (open) {
+        api.openOnlineEmbed(activeUrl, rect.left, rect.top, rect.width, rect.height).catch?.(() => {});
+      } else {
+        api.setOnlineEmbedBounds?.(rect.left, rect.top, rect.width, rect.height).catch?.(() => {});
+      }
+    };
+
+    const raf = requestAnimationFrame(() => syncOpenOrBounds(true));
+
+    const ro = new ResizeObserver(() => syncOpenOrBounds(false));
+    if (viewportRef.current) ro.observe(viewportRef.current);
+
+    const onResize = () => syncOpenOrBounds(false);
+    window.addEventListener('resize', onResize);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+      window.removeEventListener('resize', onResize);
+    };
+  }, [hasNativeEmbed, isWebsiteUrl, activeUrl]);
+
+  // Hide embedded native Webview2 whenever a modal or fullscreen player is open above it
+  useEffect(() => {
+    const api = (window as any).electronAPI;
+    if (!hasNativeEmbed || !isWebsiteUrl || !api?.setOnlineEmbedVisible) return;
+    api.setOnlineEmbedVisible(!isOverlayOpen).catch?.(() => {});
+  }, [hasNativeEmbed, isWebsiteUrl, isOverlayOpen]);
+
+  // Ensure embedded Webview2 closes when OnlineBrowserView unmounts
+  useEffect(() => {
+    return () => {
+      (window as any).electronAPI?.closeOnlineEmbed?.();
+    };
+  }, []);
 
   const handleAddressSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,28 +135,26 @@ export const OnlineBrowserView: React.FC<OnlineBrowserViewProps> = ({
     }
   };
 
-  const canGoBack = historyIdx > 0;
-  const canGoForward = historyIdx >= 0 && historyIdx < history.length - 1;
-
   const handleBack = () => {
-    if (!canGoBack) return;
-    const nextIdx = historyIdx - 1;
-    setHistoryIdx(nextIdx);
-    onNavigate(history[nextIdx]);
+    if (hasNativeEmbed) {
+      (window as any).electronAPI?.navOnlineEmbed?.('back');
+    }
   };
 
   const handleForward = () => {
-    if (!canGoForward) return;
-    const nextIdx = historyIdx + 1;
-    setHistoryIdx(nextIdx);
-    onNavigate(history[nextIdx]);
+    if (hasNativeEmbed) {
+      (window as any).electronAPI?.navOnlineEmbed?.('forward');
+    }
   };
 
   const handleReload = () => {
-    setFrameKey((k) => k + 1);
+    if (hasNativeEmbed) {
+      (window as any).electronAPI?.navOnlineEmbed?.('reload');
+    } else {
+      setFrameKey((k) => k + 1);
+    }
   };
 
-  const currentType = detectOnlineUrlType(activeUrl);
   const currentBadge = getOnlineUrlTypeBadge(currentType);
   const currentSaved = activeUrl ? isUrlSaved(activeUrl, savedUrls) : false;
 
@@ -151,7 +213,7 @@ export const OnlineBrowserView: React.FC<OnlineBrowserViewProps> = ({
         <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
           <button
             type="button"
-            disabled={!canGoBack}
+            disabled={!isWebsiteUrl}
             onClick={handleBack}
             title="Back"
             style={{
@@ -160,18 +222,18 @@ export const OnlineBrowserView: React.FC<OnlineBrowserViewProps> = ({
               borderRadius: '8px',
               border: '1px solid rgba(255, 255, 255, 0.08)',
               background: 'rgba(255, 255, 255, 0.05)',
-              color: canGoBack ? '#fff' : 'rgba(255, 255, 255, 0.25)',
+              color: isWebsiteUrl ? '#fff' : 'rgba(255, 255, 255, 0.25)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              cursor: canGoBack ? 'pointer' : 'not-allowed'
+              cursor: isWebsiteUrl ? 'pointer' : 'not-allowed'
             }}
           >
             <ArrowLeft size={15} />
           </button>
           <button
             type="button"
-            disabled={!canGoForward}
+            disabled={!isWebsiteUrl}
             onClick={handleForward}
             title="Forward"
             style={{
@@ -180,11 +242,11 @@ export const OnlineBrowserView: React.FC<OnlineBrowserViewProps> = ({
               borderRadius: '8px',
               border: '1px solid rgba(255, 255, 255, 0.08)',
               background: 'rgba(255, 255, 255, 0.05)',
-              color: canGoForward ? '#fff' : 'rgba(255, 255, 255, 0.25)',
+              color: isWebsiteUrl ? '#fff' : 'rgba(255, 255, 255, 0.25)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              cursor: canGoForward ? 'pointer' : 'not-allowed'
+              cursor: isWebsiteUrl ? 'pointer' : 'not-allowed'
             }}
           >
             <ArrowRight size={15} />
@@ -262,7 +324,7 @@ export const OnlineBrowserView: React.FC<OnlineBrowserViewProps> = ({
           <>
             <button
               type="button"
-              onClick={() => onToggleSaveUrl(activeUrl)}
+              onClick={() => onToggleSaveUrl(addressInput || activeUrl)}
               title={currentSaved ? 'Remove from Saved URLs' : 'Save URL'}
               style={{
                 width: '34px',
@@ -306,8 +368,8 @@ export const OnlineBrowserView: React.FC<OnlineBrowserViewProps> = ({
 
             <button
               type="button"
-              onClick={() => onOpenNativeWindow(activeUrl)}
-              title="Open in Native App Window (use if site blocks embedded frame)"
+              onClick={() => onOpenNativeWindow(addressInput || activeUrl)}
+              title="Pop out into separate window"
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -324,16 +386,30 @@ export const OnlineBrowserView: React.FC<OnlineBrowserViewProps> = ({
               }}
             >
               <ExternalLink size={13} />
-              Native Window
+              Pop Out
             </button>
           </>
         )}
       </div>
 
       {/* Viewport */}
-      <div style={{ flex: 1, position: 'relative', overflow: 'hidden' }}>
-        {activeUrl ? (
-          <>
+      <div ref={viewportRef} style={{ flex: 1, position: 'relative', overflow: 'hidden', background: '#0a0a0d' }}>
+        {isWebsiteUrl ? (
+          hasNativeEmbed ? (
+            <div
+              style={{
+                width: '100%',
+                height: '100%',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: 'rgba(255, 255, 255, 0.4)',
+                fontSize: '13px'
+              }}
+            >
+              {isOverlayOpen ? 'Paused while modal is open...' : `Loading ${activeUrl}...`}
+            </div>
+          ) : (
             <iframe
               key={`${frameKey}_${activeUrl}`}
               src={activeUrl}
@@ -347,43 +423,7 @@ export const OnlineBrowserView: React.FC<OnlineBrowserViewProps> = ({
                 background: '#0a0a0d'
               }}
             />
-            <div
-              style={{
-                position: 'absolute',
-                bottom: '14px',
-                right: '16px',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '10px',
-                padding: '8px 12px',
-                borderRadius: '10px',
-                background: 'rgba(14, 14, 18, 0.88)',
-                backdropFilter: 'blur(12px)',
-                border: '1px solid rgba(255, 255, 255, 0.12)',
-                fontSize: '11.5px',
-                color: 'rgba(255, 255, 255, 0.78)',
-                boxShadow: '0 8px 24px rgba(0, 0, 0, 0.6)'
-              }}
-            >
-              <span>Site blank or blocked?</span>
-              <button
-                type="button"
-                onClick={() => onOpenNativeWindow(activeUrl)}
-                style={{
-                  background: '#e50914',
-                  border: 'none',
-                  borderRadius: '6px',
-                  padding: '4px 10px',
-                  color: '#fff',
-                  fontSize: '11.5px',
-                  fontWeight: 700,
-                  cursor: 'pointer'
-                }}
-              >
-                Open Native Window
-              </button>
-            </div>
-          </>
+          )
         ) : (
           <div
             style={{

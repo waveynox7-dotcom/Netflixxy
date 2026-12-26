@@ -364,6 +364,7 @@ export default function App() {
       setPlayingEpisode(null);
       setStartFromBeginning(false);
     }
+    (window as any).electronAPI?.closeOnlineEmbed?.();
     (window as any).electronAPI?.closeOnlineWindow?.();
   };
 
@@ -402,12 +403,18 @@ export default function App() {
       <Navbar
         activeTab={activeTab}
         setActiveTab={(tab) => {
-          if (isOnlineMode) setIsOnlineMode(false);
+          if (isOnlineMode) {
+            setIsOnlineMode(false);
+            (window as any).electronAPI?.closeOnlineEmbed?.();
+          }
           setActiveTab(tab);
         }}
         searchQuery={searchQuery}
         setSearchQuery={(q) => {
-          if (isOnlineMode && q.trim()) setIsOnlineMode(false);
+          if (isOnlineMode && q.trim()) {
+            setIsOnlineMode(false);
+            (window as any).electronAPI?.closeOnlineEmbed?.();
+          }
           setSearchQuery(q);
         }}
         onOpenSettings={() => setIsSettingsOpen(true)}
@@ -443,6 +450,7 @@ export default function App() {
       {isOnlineMode ? (
         <OnlineBrowserView
           activeUrl={onlineUrl}
+          isOverlayOpen={isOnlineModalOpen || isSettingsOpen || Boolean(playingItem)}
           savedUrls={savedOnlineUrls}
           recentUrls={recentOnlineUrls}
           onNavigate={(url, label) => handleLaunchOnlineUrl(url, label, false)}

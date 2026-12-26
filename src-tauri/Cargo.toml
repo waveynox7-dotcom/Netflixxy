@@ -1,6 +1,6 @@
 [package]
 name = "netflixxy"
-version = "2.0.1"
+version = "2.0.2"
 description = "Personal Netflix-style offline media browser and player for Windows"
 authors = ["NetFlixxy"]
 edition = "2021"
@@ -13,7 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["unstable"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
